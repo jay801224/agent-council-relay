@@ -2,111 +2,88 @@
 
 [English](README.md) | **繁體中文**
 
-> **用手機 Telegram 群組，安全且即時地調度多台機器上的多家 AI Agent（Claude Code、Codex、OpenCode、Copilot、Grokbot、MUSE 等）。**
+Google Apps Script（GAS）是 Telegram ↔ Google Drive 的傳輸層：接收已授權指令、耐久寫入工單，並回貼經驗證的 Worker 結果。GAS 不是 AI Worker，不會因 webhook 健康就證明 Windows OpenBot、Claude Code、Codex 或任何 Agent 已領單。
 
-這是一個**混合雲、鬆耦合的多 Agent 協作中繼系統（Multi-Agent Orchestration Relay）**：
-- **雲端（Google Apps Script）**：24 小時在線，負責 Telegram Webhook 秒級收訊、安全過濾、集中保管 Bot Token，以及定時將結果回傳群組。
-- **訊息匯流排（Google Drive）**：以純文字 Markdown 佇列（`inbox/<agent>/` 與 `results/`）解耦所有 AI，讓各家 AI 完全不需要各自管理 Telegram Token。
-- **本機執行層（Windows / macOS Orchestrator）**：專心負責呼叫本機 CLI 工具（Claude Code、Codex、OpenCode、Copilot 等）與本機自動化任務，就算電腦重開或關機，雲端收訊也不會中斷。
+本分支實作 protocol.v1 的四個 P0。不等於正式部署、六家 Bot 上線、Worker 完成或群組回貼驗收。
 
----
-
-## 系統架構（v3）
+## 架構與角色
 
 ```mermaid
 flowchart LR
-    User["📱 User (Telegram Group)"] -->|Webhook 秒推| GAS["☁️ Google Apps Script<br/>(doPost / pollResults)"]
-    GAS -->|驗證 Secret / 群主 / 防機密與高風險| DriveIn["📁 Google Drive<br/>inbox/&lt;agent&gt;/TG-id-agent.md"]
-    DriveIn -->|讀取任務| Win["🖥️ Local Windows Orchestrator<br/>(OpenBot / CLI Runner)"]
-    DriveIn -->|讀取任務| CloudAI["🤖 Other AI Agents<br/>(DoraDot / Grokbot / MUSE)"]
-    Win -->|呼叫| CLIs["⚙️ Local CLIs<br/>(Claude Code / Codex / OpenCode / Copilot)"]
-    CLIs --> DriveOut["📁 Google Drive<br/>results/TG-id-agent.result.md"]
-    CloudAI --> DriveOut
-    DriveOut -->|每分鐘掃描 / flush| GAS
-    GAS -->|sendMessage 回覆原訊息| User
+  U[已授權發起者] --> G[GAS 入站]
+  R[核准 Registry 及 schema] --> G
+  G -->|耐久工單| I[Drive inbox / agent]
+  I --> W[各家 Worker 與排程]
+  W -->|本人 ACK、result| O[Drive results]
+  O -->|核對身分與證據| E[GAS 出站]
+  E -->|本人 Bot| U
+  G --> C[Drive control / receipt]
 ```
 
----
+Drive queue 是唯一工單正本。已授權 Agent 均可自 Drive 發起工作，不限定 Muse；維護者、發起者、Worker 與獨立驗收者分離。本協定不擴張既有授權。日常路由、去重、格式、回執與空佇列盡量用純腳本／免費或低耗已驗途徑；高階模型優先處理規格、監控與複查，實際額度與成本仍需量測。
 
-## 架構演進史（Architecture Evolution）
+## 四個 P0 契約
 
-這套系統不是一開始就長這樣，而是從實際使用痛點一步步重構出來的：
+- Registry 六席：`muse`、`grokbot`、`doradot`、`duet`、`claude`、`openbot`。DUET 與 Claude Code CLI 獨立。路由由已驗 Registry 的本人 Bot 綁定與正確 inbox file ID 決定；缺值、未知、重複身份、停用或未驗一律不啟用，不借用 primary/secondary。舊 .md 保留，不重跑、不改派。/status 和 ping 是 Worker 工單，不是 GAS 代寫 Worker done；GAS 健康僅代表傳輸層。
+- 入站核對專屬 webhook 驗證、已核准數字 sender/chat/topic 及授權。Canonical TG ID 是 `TG-<SHA256(JSON array)>`，陣列 `["telegram", environment, chat_id, message_id, assignee_agent_id]` 各欄均字串；epoch/registry 另外核對，ingress bot/update ID 是 receipt，不另生任務。單一 GAS project script lock、保存耐久 fanout 目標清單，逐單核對 parent、實際 file ID 與原始 bytes hash，才確認 webhook。檔名不證明唯一；暫時失敗/部分寫入/鎖逾時必須 throw，不再一律回 ok。script lock 不是跨部署全域鎖。
+- 工作狀態 queued→acked→in_progress→done/blocked/failed。GAS 不是本人 ACK 或 result 寫入者。驗固定 schema、本人證據、task/version/attempt、order/ACK/result file ID、結果 bytes 與父資料夾；共享 Drive 帳號或 JSON 自稱 actor 均不能當真實身分。
+- 回貼狀態 pending→sending→delivered/failed/unknown，和工作狀態分開。發送前先寫並讀回 immutable delivery-intent，實際 Telegram 回傳之 chat/topic/message_id/sender、原 reply target、時間、result file ID/hash 寫 delivery-outcome；只回工作狀態與 task ID，完整結果留在 Drive。禁止靜默降級成未回覆原訊息。timeout／結果不明／回執寫入失敗需 hold，不盲目再送；只對已確認未送達的暫時錯誤有限重試。不因回貼失敗重跑工作。
 
-| 版本 | 架構方式 | 解決的問題 | 遇到的真實痛點 |
-| :--- | :--- | :--- | :--- |
-| **v1 單機監聽** | 本機常駐腳本（`council-listen.py`）直接輪詢 Telegram 並呼叫同機 CLI | 手機發訊息就能觸發本機多家 CLI 討論 | 高度綁定單一電腦；換機器或關機就完全失效 |
-| **v2 Drive 佇列 + 本機排程** | 引入 Google Drive 佇列解耦各家 AI；由本機桌面程式每 5 分鐘排程跑 Python + `rclone` 轉接 | 各家 AI 不再需要各自保管 Telegram Token | 1. **延遲高**：每則訊息最多等 5 分鐘<br>2. **單點故障**：Windows 重開機若沒自動啟動桌面程式，轉接曾中斷長達 19 小時 |
-| **v3 雲端 GAS Webhook + 本機執行分離（現行）** | 將 `Telegram ↔ Drive` 搬上免費 Google Apps Script（Webhook 秒推 + 1 分鐘回傳）；本機專心當 CLI 總管 | **秒級收訊、24 小時在線、零 `rclone` 維護成本、Token 集中於雲端一處** | 回傳預設為 1 分鐘輪詢（可透過 `?action=flush` 立即觸發） |
+### 身分、停用及完整性
 
----
+目前 Drive 共享帳號無法證明本人寫入。初期驗收使用由所有者明確 pin 的 control 身分收據（**人工核對門檻，非已完成自動簽章機制**）。ACK/progress/result 的 identity_evidence_ref 應指已核准的 verified_identity_receipt，綁 schema/registry version、epoch/environment、task/version、assignee/actor、event ID、artifact file ID、原始 SHA-256、核准 owner user ID；由 Jay 設定 VERIFIED_RECEIPT_<SHA256(event_id)> 為包含核准收據 file_id 與原始 sha256 的 JSON；兩者都需比對。缺少或不符即拒絕，不能把結果自稱已驗當作證明。之後若要自動身分驗證，另設計及核准。
 
-## 資安與風控設計（Security & Guardrails）
+Registry 與 protocol/schema 正本留在核准的 Drive 位置。除了 file ID 也比對核准的原始 Registry/schema SHA-256、版本及 epoch，防止共用帳號改檔自行生效。未驗先停用。Worker 必須自行支援 JSON v1 和 provenance；本分支只實作 GAS 傳輸層。Drive 發起且 delivery.required=false 的工單無須 Telegram 送出；非 Telegram 來源的自動回貼缺經核准來源時停住，復原/修訂有歧義亦待本人核定。
 
-因為 Web App 需開放給 Telegram 官方伺服器推送 Webhook，本專案在程式層實作了多道防護：
+## Script Properties（只有範本）
 
-1. **Webhook 密鑰驗證（`WEBHOOK_SECRET`，Fail-Closed）**：未設定密鑰或未帶正確 `secret` 參數的請求一律回傳 `unauthorized`，外人無法觸發或探測任何資料。
-2. **群組與身分雙白名單（Fail-Closed）**：只接受指定 `ALLOWED_CHAT_ID` 中，由**群主（Creator）**本人發出的純文字訊息，自動排除其他成員、Bot 與頻道身份。
-3. **機密樣式攔截（Secret Blocking）**：收訊與回訊前皆掃描常見金鑰樣式（`sk-`、`ghp_`、`AIza`、`BEGIN PRIVATE KEY`、Telegram Bot Token、`password/token/api_key` 等），命中即拒收／不回送。
-4. **高風險指令前綴阻擋**：訊息本文若以高風險動詞開頭（如 `delete`、`pay`、`purchase`、`grant`、`log in`、`刪除`、`付款`、`授權` 等），一律攔截。
-5. **冪等與防重複送出（Idempotent Delivery）**：透過 `LockService` 防止併發重複寫入；回送結果前先標記 `attempted`，成功後標記 `sent`，不刪除或覆蓋 Drive 原始檔案。
-6. **零硬編碼憑證**：所有 Bot Token、Chat ID、Folder ID 皆存於 GAS **Script Properties**，程式碼本身不含任何敏感資訊。
+參考 [config.example.json](config.example.json)。任何真實憑證或帶驗證秘密的 webhook URL 都不得貼到 repo、Drive 工單、聊天、log。由所有者經授權安全設定。
 
----
+| 欄位名稱 | 用途 |
+|---|---|
+| ALLOWED_CHAT_ID、OWNER_USER_ID | 已核准數字群組及發起人，不自行查找或推測 owner |
+| ALLOWED_TOPIC_IDS | 可選，逗號分隔的 topic ID；空／未設定只允許非 topic |
+| QUEUE_ROOT_ID、RELAY_CONTROL_FOLDER_ID | 已核准既有 queue / control folder ID |
+| AGENT_REGISTRY_FILE_ID、PROTOCOL_SCHEMA_FILE_ID | 核准 Registry 及 v1 schema 檔案 ID |
+| AGENT_REGISTRY_SHA256、PROTOCOL_SCHEMA_SHA256 | 核准檔案原始 bytes SHA-256 |
+| RELAY_ENVIRONMENT、RELAY_REGISTRY_VERSION、RELAY_ROUTING_EPOCH | 核准環境與版本/epoch |
+| RELAY_MODE、RELAY_STOP | disabled / shadow / active；範本預設 disabled、STOP true，缺失/不符不得運行 active。shadow 為僅限隔離的非啟用模式，不確認正式 webhook、不寫不送，尊重 STOP/PAUSE。 |
+| BOT_TOKEN_<AGENT_ID_UPPER>、WEBHOOK_SECRET_<AGENT_ID_UPPER> | MUSE、GROKBOT、DORADOT、DUET、CLAUDE、OPENBOT 各自獨立，不 fallback |
+| VERIFIED_RECEIPT_<SHA256(event_id)> | 每事件經核准之 control receipt 的 file_id 與原始 sha256 JSON，人工驗收時使用，非靜態範本值 |
+| WEB_APP_URL | 核准部署網址；不印出帶秘密的 URL |
 
-## 快速部署指南（5 分鐘上線）
+GAS 同一專案編輯者可能讀取所有 Script Properties；分開命名能限制應用層發言路由，不是六個安全隔離金庫。歷史 TOKEN_PRIMARY/TOKEN_SECONDARY 留舊版，v1 不拿它們 fallback。
 
-### 1. 建立 Google Apps Script 專案
-1. 前往 [script.google.com](https://script.google.com/) 建立新專案（例如 `AgentCouncil GAS Relay`）。
-2. 將 [`gas/Code.gs`](gas/Code.gs) 完整貼入 `Code.gs` 並儲存。
+## 離線測試與部署門檻
 
-### 2. 部署為 Web App
-1. 點擊右上角 **「部署」→「新增部署作業」**，類型選 **「網頁應用程式」**。
-2. 設定：
-   - **執行身分**：我（Me）
-   - **誰可以存取**：所有人（Anyone，供 Telegram 伺服器推送 Webhook）
-3. 部署並完成 Google Drive 授權後，複製產生的 **Web App URL**（`https://script.google.com/macros/s/.../exec`）。
+```sh
+node --test tests/relay.test.cjs
+```
 
-### 3. 設定 Script Properties（專案設定 → 指令碼屬性）
-參考 [`config.example.json`](config.example.json)，在 GAS 的「指令碼屬性」填入以下欄位：
+離線 mock 僅證明模擬環境的邏輯，不代表正式 GAS HTTP、真 Telegram receipt、真 Drive 權限、本人 ACK 或 Worker 自動領單。結構測試 fixture 並非另一份權威 schema／正式 Registry。
 
-| 屬性名稱 | 說明 | 必填 |
-| :--- | :--- | :---: |
-| `ALLOWED_CHAT_ID` | 允許的 Telegram 群組 ID（例如 `-100xxxxxxxxxx`） | ✅ |
-| `TOKEN_PRIMARY` | 主 Bot Token（負責多數 Agent 與 `/tagall`） | ✅ |
-| `TOKEN_SECONDARY` | 副 Bot Token（選用，負責獨立 Agent 如 `muse`） | 選填 |
-| `BOT_PRIMARY_USERNAME` | 主 Bot 帳號名稱（不含 `@`） | ✅ |
-| `BOT_SECONDARY_USERNAME` | 副 Bot 帳號名稱（不含 `@`） | 選填 |
-| `WEB_APP_URL` | 步驟 2 複製的 Web App URL | ✅ |
-| `WEBHOOK_SECRET` | 自訂隨機字串，用來保護 Webhook 端點 | ✅ |
-| `OWNER_USER_ID` | 群主的 Telegram 數字 ID（留空會自動向 Telegram 查詢並快取） | 選填 |
-| `QUEUE_ROOT_ID` | Google Drive 中 `AgentCouncil/queue` 資料夾 ID（留空會自動建立/尋找） | 選填 |
+正式切換前必須另經 Jay 核准：
+1. 隔離 Apps Script 模擬故障，證明真實 HTTP（重導向後）回 Telegram **非 2xx**。TextOutput 無自訂 HTTP status 方法，throw 不等於已驗證。若不能可靠退回失敗狀態，不切換；須另核准可靠入口或單一 getUpdates offset 模式，不能同 Bot webhook 與 polling 雙開。
+2. 禁止 shadow/disabled/STOP 在正式 webhook 錯誤確認接收。正式啟用時間前的 Telegram 舊訊息僅保留待決觀測，不建新可執行工單，不靜默丟失或重跑。離線或隔離環境才測，正式觸發器不動。
+3. 在明確授權後逐家手動檢查自身 Bot ID，再由 relay 於真正發送前用 getMe 比對實際 Token 綁定（空輪詢不呼叫）。核對群組/topic、JSON Worker 和實際本人證據；重複 fanout、寫入回應遺失、送出 timeout、429、具名單主。
+4. 六家各自取得授權真工單 → 本人 ACK → 實際結果 readback → 本人 Bot 回貼 message ID。未齊不宣稱六家上線。
+5. 通過且 Jay 確認後才允許 setupWebhooks、改正式 trigger/部署/config、啟用 routing epoch。測試與文件修改不觸發 setupWebhooks 或 flush。保留舊 listener 與 STOP/PAUSE，實測失敗按核准 rollback，不重跑舊單。
 
-### 4. 綁定 Webhook 與設定回傳觸發器
-1. 在 GAS 編輯器上方下拉選單選擇 `setupWebhooks` → 點擊 **「執行」**，確認執行記錄回傳 `"ok": true`。
-2. 點擊左側 **「觸發條件（鬧鐘）」→「新增觸發條件」**：
-   - 函式：`pollResults`
-   - 事件來源：時間驅動 → 分鐘計時器 → **每分鐘**
+官方：[Telegram webhook](https://core.telegram.org/bots/api#setwebhook)、[sendMessage](https://core.telegram.org/bots/api#sendmessage)、[GAS TextOutput](https://developers.google.com/apps-script/reference/content/text-output)、[GAS 配額](https://developers.google.com/apps-script/guides/services/quotas)。
 
-### 5. 驗證
-在 Telegram 群組發送 `/status`，1 分鐘內收到 `GAS cloud relay is active and healthy.` 即代表部署成功。
+## 歷史演進
 
----
+| 版本 | 設計與限制 |
+|---|---|
+| v1 | 本機 council listener 直接呼叫 CLI，單機離線會中斷接收與工作。 |
+| v2 | Drive 佇列與本機輪詢。曾因 Windows 重開後 app 未自啟而停約 19 小時。 |
+| v3（歷史） | GAS webhook + Drive + Worker、primary/secondary 兩 Bot 路由，自動 status 回條曾混淆 Worker 完成。 |
+| protocol.v1 P0 分支 | Registry 六家獨立身份與耐久收據。此為離線實作，未部署、未啟用。 |
 
 ## 檔案結構
+- gas/Code.gs：GAS 純傳輸層。
+- config.example.json：Script Properties 名稱與占位符。
+- tests/：隔離合成 mock。
+- README.md：英文版說明。
 
-```text
-agent-council-relay/
-├── README.md              # 英文版說明（預設首頁）
-├── README.zh-TW.md        # 繁體中文版說明
-├── gas/
-│   └── Code.gs            # Google Apps Script 雲端中繼主程式（零硬編碼）
-├── config.example.json    # Script Properties 設定欄位範本
-├── .gitignore
-└── LICENSE                # MIT License
-```
-
----
-
-## License
-
-MIT
+MIT License.
