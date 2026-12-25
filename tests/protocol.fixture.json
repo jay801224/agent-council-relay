@@ -1,0 +1,1871 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentCouncil Telegram–Drive protocol v1.0 (proposed, not activated)",
+  "description": "Structural validation only. Enforce authenticated actor, exact parent/file ID/hash, key derivation, lease, causal transitions, receipt identity, data boundary and single-writer semantics separately.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/order"
+    },
+    {
+      "$ref": "#/$defs/ack"
+    },
+    {
+      "$ref": "#/$defs/progress"
+    },
+    {
+      "$ref": "#/$defs/result"
+    },
+    {
+      "$ref": "#/$defs/delivery_intent"
+    },
+    {
+      "$ref": "#/$defs/delivery_outcome"
+    }
+  ],
+  "$defs": {
+    "order": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "registry_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "routing_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^(TG-[0-9a-f]{64}|AC-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+        },
+        "task_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "assignee_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "record_type": {
+          "const": "order"
+        },
+        "status": {
+          "const": "queued"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "supersedes": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "telegram",
+                "drive",
+                "jay_direct"
+              ]
+            },
+            "source_event_key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "environment": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chat_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^-?[1-9][0-9]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "topic_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "message_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ingress_bot_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "update_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sender_user_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "origin_evidence_ref": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "source_event_key",
+            "provider",
+            "environment",
+            "chat_id",
+            "topic_id",
+            "message_id",
+            "ingress_bot_id",
+            "update_id",
+            "sender_user_id",
+            "origin_evidence_ref"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "telegram"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "chat_id": {
+                    "type": "string",
+                    "pattern": "^-?[1-9][0-9]*$"
+                  },
+                  "message_id": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*$"
+                  },
+                  "ingress_bot_id": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*$"
+                  },
+                  "sender_user_id": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*$"
+                  },
+                  "source_event_key": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptance_criteria": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "non_goals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "input_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "file_id",
+              "label",
+              "version",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "authorization_ref": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "allowed_actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "require_owner_confirmation": {
+          "type": "boolean"
+        },
+        "priority": {
+          "enum": [
+            "normal",
+            "urgent"
+          ]
+        },
+        "eligible_wake_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ack_due_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_result_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hold_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "next_review_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewer_agent_id": {
+          "anyOf": [
+            {
+              "enum": [
+                "muse",
+                "grokbot",
+                "doradot",
+                "duet",
+                "claude",
+                "openbot"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_destination": {
+          "const": "queue/results/"
+        },
+        "delivery": {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "boolean"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "chat_id": {
+                      "type": "string",
+                      "pattern": "^-?[1-9][0-9]*$"
+                    },
+                    "topic_id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[1-9][0-9]*$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reply_to_message_id": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$"
+                    }
+                  },
+                  "required": [
+                    "chat_id",
+                    "topic_id",
+                    "reply_to_message_id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "required",
+            "target"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "required": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "chat_id": {
+                        "type": "string",
+                        "pattern": "^-?[1-9][0-9]*$"
+                      },
+                      "topic_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^[1-9][0-9]*$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reply_to_message_id": {
+                        "type": "string",
+                        "pattern": "^[1-9][0-9]*$"
+                      }
+                    },
+                    "required": [
+                      "chat_id",
+                      "topic_id",
+                      "reply_to_message_id"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "required": {
+                    "const": false
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "target": {
+                    "type": "null"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "registry_version",
+        "routing_epoch",
+        "task_id",
+        "task_version",
+        "assignee_agent_id",
+        "record_type",
+        "status",
+        "created_at",
+        "supersedes",
+        "source",
+        "title",
+        "goal",
+        "acceptance_criteria",
+        "scope",
+        "non_goals",
+        "input_refs",
+        "authorization_ref",
+        "allowed_actions",
+        "require_owner_confirmation",
+        "priority",
+        "eligible_wake_at",
+        "ack_due_at",
+        "expected_result_at",
+        "hold_reason",
+        "next_review_at",
+        "reviewer_agent_id",
+        "result_destination",
+        "delivery"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "task_version": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "supersedes": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "supersedes": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ack": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "registry_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "routing_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^(TG-[0-9a-f]{64}|AC-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+        },
+        "task_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "assignee_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "attempt_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "event_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous_event_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "order_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actor_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "identity_evidence_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "record_type": {
+          "const": "ack"
+        },
+        "status": {
+          "const": "acked"
+        },
+        "received_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "expected_result_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_check_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "registry_version",
+        "routing_epoch",
+        "task_id",
+        "task_version",
+        "assignee_agent_id",
+        "attempt_no",
+        "event_no",
+        "event_id",
+        "previous_event_id",
+        "order_file_id",
+        "actor_agent_id",
+        "identity_evidence_ref",
+        "created_at",
+        "record_type",
+        "status",
+        "received_at",
+        "expected_result_at",
+        "next_check_at"
+      ],
+      "additionalProperties": false
+    },
+    "progress": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "registry_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "routing_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^(TG-[0-9a-f]{64}|AC-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+        },
+        "task_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "assignee_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "attempt_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "event_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous_event_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "order_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actor_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "identity_evidence_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "record_type": {
+          "const": "progress"
+        },
+        "status": {
+          "const": "in_progress"
+        },
+        "ack_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "last_progress_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "lease_until": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_check_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "file_id",
+              "label",
+              "version",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "registry_version",
+        "routing_epoch",
+        "task_id",
+        "task_version",
+        "assignee_agent_id",
+        "attempt_no",
+        "event_no",
+        "event_id",
+        "previous_event_id",
+        "order_file_id",
+        "actor_agent_id",
+        "identity_evidence_ref",
+        "created_at",
+        "record_type",
+        "status",
+        "ack_file_id",
+        "summary",
+        "last_progress_at",
+        "lease_until",
+        "next_check_at",
+        "evidence_refs"
+      ],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "lease_until": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            }
+          }
+        },
+        {
+          "properties": {
+            "next_check_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            }
+          }
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "registry_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "routing_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^(TG-[0-9a-f]{64}|AC-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+        },
+        "task_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "assignee_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "attempt_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "event_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous_event_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "order_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actor_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "identity_evidence_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "record_type": {
+          "const": "result"
+        },
+        "status": {
+          "enum": [
+            "done",
+            "blocked",
+            "failed"
+          ]
+        },
+        "ack_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "file_id",
+              "label",
+              "version",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "file_id",
+              "label",
+              "version",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "acceptance_results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "criterion": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "unverified",
+                  "not_applicable"
+                ]
+              },
+              "evidence_ref": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              }
+            },
+            "required": [
+              "criterion",
+              "status",
+              "evidence_ref"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "independent_verification": {
+          "enum": [
+            "pass",
+            "fail",
+            "pending",
+            "not_required"
+          ]
+        },
+        "reviewer_evidence_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "unverified_items": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "blocked_step": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "waiting_for": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "next_review_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recovery_state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "registry_version",
+        "routing_epoch",
+        "task_id",
+        "task_version",
+        "assignee_agent_id",
+        "attempt_no",
+        "event_no",
+        "event_id",
+        "previous_event_id",
+        "order_file_id",
+        "actor_agent_id",
+        "identity_evidence_ref",
+        "created_at",
+        "record_type",
+        "status",
+        "ack_file_id",
+        "summary",
+        "artifact_refs",
+        "evidence_refs",
+        "acceptance_results",
+        "independent_verification",
+        "reviewer_evidence_ref",
+        "unverified_items",
+        "error_code",
+        "blocked_step",
+        "waiting_for",
+        "next_review_at",
+        "recovery_state"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "done"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "evidence_refs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "sha256": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "file_id",
+                    "label",
+                    "version",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              },
+              "acceptance_results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "criterion": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "status": {
+                      "enum": [
+                        "pass",
+                        "not_applicable"
+                      ]
+                    },
+                    "evidence_ref": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "criterion",
+                    "status",
+                    "evidence_ref"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              },
+              "independent_verification": {
+                "enum": [
+                  "pass",
+                  "not_required"
+                ]
+              },
+              "error_code": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "blocked",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error_code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "blocked_step": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence_refs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "sha256": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "file_id",
+                    "label",
+                    "version",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              },
+              "recovery_state": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "blocked"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "waiting_for": {
+                "type": "string",
+                "minLength": 1
+              },
+              "next_review_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "independent_verification": {
+                "const": "pass"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reviewer_evidence_ref": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "delivery_intent": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "registry_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "routing_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^(TG-[0-9a-f]{64}|AC-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+        },
+        "task_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "assignee_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous_event_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "attempt_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "delivery_attempt_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "delivery_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "order_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ack_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "result_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "result_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "transport_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "record_type": {
+          "const": "delivery_intent"
+        },
+        "status": {
+          "const": "sending"
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "chat_id": {
+              "type": "string",
+              "pattern": "^-?[1-9][0-9]*$"
+            },
+            "topic_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reply_to_message_id": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          "required": [
+            "chat_id",
+            "topic_id",
+            "reply_to_message_id"
+          ],
+          "additionalProperties": false
+        },
+        "expected_sender_bot_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "expected_sender_bot_username": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "registry_version",
+        "routing_epoch",
+        "task_id",
+        "task_version",
+        "assignee_agent_id",
+        "event_id",
+        "previous_event_id",
+        "attempt_no",
+        "delivery_attempt_no",
+        "delivery_id",
+        "created_at",
+        "order_file_id",
+        "ack_file_id",
+        "result_file_id",
+        "result_sha256",
+        "transport_id",
+        "record_type",
+        "status",
+        "target",
+        "expected_sender_bot_id",
+        "expected_sender_bot_username"
+      ],
+      "additionalProperties": false
+    },
+    "delivery_outcome": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "registry_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "routing_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^(TG-[0-9a-f]{64}|AC-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+        },
+        "task_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "assignee_agent_id": {
+          "enum": [
+            "muse",
+            "grokbot",
+            "doradot",
+            "duet",
+            "claude",
+            "openbot"
+          ]
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous_event_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "attempt_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "delivery_attempt_no": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999
+        },
+        "delivery_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "order_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ack_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "result_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "result_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "transport_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "record_type": {
+          "const": "delivery_outcome"
+        },
+        "status": {
+          "enum": [
+            "delivered",
+            "failed",
+            "unknown"
+          ]
+        },
+        "intent_file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "chat_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^-?[1-9][0-9]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "topic_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reply_to_message_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sender_bot_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sender_bot_username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "sent_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "next_review_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "registry_version",
+        "routing_epoch",
+        "task_id",
+        "task_version",
+        "assignee_agent_id",
+        "event_id",
+        "previous_event_id",
+        "attempt_no",
+        "delivery_attempt_no",
+        "delivery_id",
+        "created_at",
+        "order_file_id",
+        "ack_file_id",
+        "result_file_id",
+        "result_sha256",
+        "transport_id",
+        "record_type",
+        "status",
+        "intent_file_id",
+        "chat_id",
+        "topic_id",
+        "message_id",
+        "reply_to_message_id",
+        "sender_bot_id",
+        "sender_bot_username",
+        "sent_at",
+        "error_code",
+        "next_review_at"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "delivered"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "chat_id": {
+                "type": "string",
+                "pattern": "^-?[1-9][0-9]*$"
+              },
+              "message_id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$"
+              },
+              "reply_to_message_id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$"
+              },
+              "sender_bot_id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$"
+              },
+              "sender_bot_username": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sent_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              },
+              "error_code": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "error_code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "next_review_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
