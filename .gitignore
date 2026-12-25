@@ -1,6 +1,8 @@
 .env
 .env.*
 config.json
+.clasp.json
+.clasprc.json
 *.secret
 *.key
 *.pem

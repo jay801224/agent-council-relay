@@ -257,9 +257,15 @@ function pollResults() {
       const msgId = Number(match[1]);
       const target = match[2].toLowerCase();
       const stateKey = `delivery:TG-${msgId}-${target}`;
-      const state = allProps[stateKey];
+      const state = allProps[stateKey] || '';
 
-      if (state === 'sent' || state === 'attempted') continue;
+      if (state === 'sent' || state === 'failed') continue;
+      const retryMatch = state.match(/^retry:(\d+)$/);
+      const retries = retryMatch ? Number(retryMatch[1]) : 0;
+      if (retries >= 3) {
+        props.setProperty(stateKey, 'failed');
+        continue;
+      }
 
       const content = (file.getBlob().getDataAsString('UTF-8') || '').trim();
       if (!content) continue;
@@ -276,11 +282,12 @@ function pollResults() {
       const hasSecondary = Boolean(props.getProperty('TOKEN_SECONDARY'));
       const botKey = target === 'muse' && hasSecondary ? 'secondary' : 'primary';
 
-      props.setProperty(stateKey, 'attempted');
       const ok = sendTelegramReply_(botKey, msgId, textToSend);
       if (ok) {
         props.setProperty(stateKey, 'sent');
         sentCount++;
+      } else {
+        props.setProperty(stateKey, `retry:${retries + 1}`);
       }
     }
   } finally {
@@ -293,27 +300,32 @@ function pollResults() {
  * Send reply via Telegram Bot API sendMessage.
  */
 function sendTelegramReply_(botKey, replyToMessageId, text) {
-  const token = getBotToken_(botKey);
-  const url = `https://api.telegram.org/bot${token}/sendMessage`;
-  const payload = {
-    chat_id: getAllowedChatId_(),
-    text: text,
-    reply_to_message_id: replyToMessageId,
-    allow_sending_without_reply: true,
-  };
-  const res = UrlFetchApp.fetch(url, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true,
-  });
-  const code = res.getResponseCode();
-  if (code >= 200 && code < 300) {
-    const body = JSON.parse(res.getContentText() || '{}');
-    return Boolean(body.ok);
+  try {
+    const token = getBotToken_(botKey);
+    const url = `https://api.telegram.org/bot${token}/sendMessage`;
+    const payload = {
+      chat_id: getAllowedChatId_(),
+      text: text,
+      reply_to_message_id: replyToMessageId,
+      allow_sending_without_reply: true,
+    };
+    const res = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true,
+    });
+    const code = res.getResponseCode();
+    if (code >= 200 && code < 300) {
+      const body = JSON.parse(res.getContentText() || '{}');
+      return Boolean(body.ok);
+    }
+    console.error('sendTelegramReply_ failed:', code, redactBotToken_(res.getContentText()));
+    return false;
+  } catch (err) {
+    console.error('sendTelegramReply_ exception:', redactBotToken_(String(err)));
+    return false;
   }
-  console.error('sendTelegramReply_ failed:', code, res.getContentText());
-  return false;
 }
 
 /**
@@ -379,9 +391,13 @@ function getOwnerUserId_(botKey) {
       }
     }
   } catch (err) {
-    console.error('getOwnerUserId_ error:', err);
+    console.error('getOwnerUserId_ error:', redactBotToken_(String(err)));
   }
   return null;
+}
+
+function redactBotToken_(str) {
+  return String(str || '').replace(/\/bot[^/\s]+\//g, '/bot<REDACTED>/');
 }
 
 function containsSecret_(text) {
