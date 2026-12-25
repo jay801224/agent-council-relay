@@ -3,6 +3,12 @@
  * Polling only. All configuration is explicit; no trigger is installed here.
  */
 const AGENTS = ['muse','grokbot','doradot','duet','claude','openbot'];
+const AGENT_GROUPS = ['assistant_agent','paid_cli'];
+const GROUP_COMMANDS = [
+  {command:'tag_agents',group:'assistant_agent',description:'助理代理群組：附任務，空白為唯讀狀態'},
+  {command:'tag_cli',group:'paid_cli',description:'工程 CLI 群組：附任務，空白為唯讀狀態'},
+  {command:'tag_all',group:null,description:'全部已啟用代理：附任務，空白為唯讀狀態'}
+];
 const MAX_RESULTS = 5, MAX_RETRIES = 3, MAX_TEXT = 3400;
 const MAX_UPDATES = 10, OFFSET_MAX_AGE_MS = 5*24*60*60*1000;
 const SECRET_PATTERNS = [
@@ -158,6 +164,7 @@ function config_(p) {
   const agents={}; const seenBots=new Set(), seenTokens=new Set();
   for(const a of registry.agents){
     require_(AGENTS.includes(a.agent_id)&&!own_(agents,a.agent_id)&&a.routing_epoch===epoch,'INVALID_AGENT');
+    require_(AGENT_GROUPS.includes(a.agent_group),'INVALID_AGENT_GROUP');
     const entry={record:a};
     if(a.routing_enabled===true){
       const tg=a.telegram||{};
@@ -222,7 +229,15 @@ function deliveryName_(r,n,t) { return r.task_id+'.v'+pad_(r.task_version)+'.a'+
 function orderCommitKey_(r) {return 'ORDER_COMMIT_'+key_([r.task_id,r.task_version]);}
 function receiptKey_(id) {return 'VERIFIED_RECEIPT_'+hash_(id);}
 function route_(c,agent,body) {
-  let m=body.match(/^\/(tagall)(?:@(\w+))?(?:\s+|$)|^(?:tag\s*all|@all)(?:[,，:\s]+|$)/i);
+  let m=body.match(/^\/(tag_agents|tag_cli|tag_all)(?:@(\w+))?(?:\s+|$)/i);
+  if(m){
+    if(!activeAgent_(c,agent)||m[2]&&m[2].toLowerCase()!==c.agents[agent].record.telegram.bot_username.toLowerCase())return null;
+    const command=GROUP_COMMANDS.find(x=>x.command===m[1].toLowerCase());
+    const targets=c.registry.agents.filter(a=>activeAgent_(c,a.agent_id)&&(command.group===null||a.agent_group===command.group)).map(a=>a.agent_id).sort();
+    return {targets,body:body.slice(m[0].length).trim()||'/status'};
+  }
+  // Historic alias only; new underscore commands can enter through any verified enabled Bot.
+  m=body.match(/^\/(tagall)(?:@(\w+))?(?:\s+|$)|^(?:tag\s*all|@all)(?:[,，:\s]+|$)/i);
   if(m){
     if(agent!==c.registry.maintainer_agent_id)return null;
     if(m[2]&&m[2].toLowerCase()!==c.agents[agent].record.telegram.bot_username.toLowerCase())return null;
@@ -241,11 +256,13 @@ function route_(c,agent,body) {
 }
 function makeOrder_(c,m,target,ref) {
   const key=stableTask_(c.env,m.chat_id,m.message_id,target);
-  const health=target==='openbot'&&/^\/?(?:status|ping)$/i.test(m.body);
+  const health=/^\/?(?:status|ping)$/i.test(m.body);
+  const criteria=[health?'Report actual worker status with timestamp and worker-side evidence; GAS relay status is insufficient.':'Report outcome and evidence against the authenticated request.'];
+  if(c.agents[target].record.agent_group==='assistant_agent')criteria.push('回報自身可核實的剩餘額度／配額（數值、單位、來源及查詢時間）；查不到請在 result summary 標示「查不到」，不得猜測或引用其他 Agent 額度。');
   const o={schema_version:'1.0',registry_version:c.version,routing_epoch:c.epoch,task_id:'TG-'+key,task_version:1,
     assignee_agent_id:target,record_type:'order',status:'queued',created_at:m.created_at,supersedes:null,
     source:{type:'telegram',source_event_key:key,provider:'telegram',environment:c.env,chat_id:m.chat_id,topic_id:m.topic_id,message_id:m.message_id,ingress_bot_id:m.ingress_bot_id,update_id:m.update_id,sender_user_id:m.sender_user_id,origin_evidence_ref:ref},
-    title:'Telegram request',goal:m.body,acceptance_criteria:[health?'Report actual worker status with timestamp and worker-side evidence; GAS relay status is insufficient.':'Report outcome and evidence against the authenticated request.'],
+    title:'Telegram request',goal:m.body,acceptance_criteria:criteria,
     scope:[m.body],non_goals:['No action outside the authenticated request or existing approvals.'],input_refs:[],
     authorization_ref:[ref],allowed_actions:[health?'read_worker_status':'review_authenticated_request'],require_owner_confirmation:!health,priority:'normal',
     eligible_wake_at:null,ack_due_at:null,expected_result_at:null,hold_reason:null,next_review_at:null,reviewer_agent_id:null,result_destination:'queue/results/',
@@ -552,7 +569,7 @@ function matchesDelivery_(d,b,n,id) {
 }
 function inspectToken_(token) {
   let res,body;
-  try{res=UrlFetchApp.fetch('https://api.telegram.org/bot'+token+'/getMe',{muteHttpExceptions:true});body=JSON.parse(res.getContentText());}catch(e){fail_('BOT_VERIFICATION_FAILED');}
+  try{res=UrlFetchApp.fetch('https://api.telegram.org/bot'+token+'/getMe',{muteHttpExceptions:true,followRedirects:false});body=JSON.parse(res.getContentText());}catch(e){fail_('BOT_VERIFICATION_FAILED');}
   require_(res.getResponseCode()===200&&body.ok===true&&body.result&&body.result.is_bot===true&&positiveId_(idFrom_(body.result.id))&&str_(body.result.username),'BOT_VERIFICATION_FAILED');
   return {id:idFrom_(body.result.id),username:body.result.username};
 }
@@ -658,13 +675,78 @@ function pollResults(agentFilter) {
 }
 /** Manual read-only verification helper; separate from the scheduled polling entry. */
 function verifyBotIdentity(agent) {
-  const c=config_(PropertiesService.getScriptProperties());
+  return verifyBotIdentityFor_(config_(PropertiesService.getScriptProperties()),agent);
+}
+function verifyBotIdentityFor_(c,agent) {
   require_(AGENTS.includes(agent)&&c.agents[agent],'INVALID_AGENT');
-  // Manual read-only inspection may precede activation, including while STOP is set.
-  // The operator must authorize this explicit API call; no registry or property write.
+  // Explicit manual verification may precede activation, even while STOP is set.
+  // No registry, offset or property writes.
   const token=requiredProp_(c.p,'BOT_TOKEN_'+agent.toUpperCase()),expected=c.agents[agent].record.telegram||{};
   const observed=inspectToken_(token),observedId=observed.id,observedUsername=observed.username;
   const hasBinding=str_(expected.bot_user_id)||str_(expected.bot_username);
   const match=hasBinding?observedId===expected.bot_user_id&&observedUsername===expected.bot_username:null;
   return {agent_id:agent,observed_bot_user_id:observedId,observed_bot_username:observedUsername,match,verified:match===true};
+}
+/** Run by hand in the editor: public getMe observations only; no config writes. */
+function verifyAllBotIdentities() {
+  const c=config_(PropertiesService.getScriptProperties()),summary=[];
+  for(const agent of AGENTS){
+    try{summary.push(verifyBotIdentityFor_(c,agent));}
+    catch(e){summary.push({agent_id:agent,verified:false,error_code:safeCode_(e,'BOT_VERIFICATION_FAILED')});}
+  }
+  console.log('Bot identity observations:',JSON.stringify(summary));
+  return summary;
+}
+function safeCode_(err,fallback) {
+  return err&&typeof err.message==='string'&&/^[A-Z][A-Z0-9_]{1,79}$/.test(err.message)?err.message:fallback;
+}
+function menuCommands_(list) {
+  require_(Array.isArray(list)&&list.length<=100,'INVALID_MENU_COMMANDS');
+  const seen=new Set();
+  return list.map(x=>{
+    require_(x&&typeof x.command==='string'&&/^[a-z0-9_]{1,32}$/.test(x.command)&&
+      typeof x.description==='string'&&Array.from(x.description).length>=1&&Array.from(x.description).length<=256&&!seen.has(x.command),'INVALID_MENU_COMMANDS');
+    seen.add(x.command);return {command:x.command,description:x.description};
+  });
+}
+function syncCommandsFor_(c,agent,scope) {
+  require_(!stopped_(c)&&activeAgent_(c,agent),'RELAY_STOPPED_OR_INACTIVE');
+  require_(!pollHoldActive_(c,agent)&&!pollBackoffActive_(c,agent),'POLL_HELD_OR_BACKOFF');
+  const token=requiredProp_(c.p,'BOT_TOKEN_'+agent.toUpperCase()),expected=c.agents[agent].record.telegram;
+  const me=pollApi_(c,agent,token,'getMe');
+  require_(me&&me.is_bot===true&&idFrom_(me.id)===expected.bot_user_id&&me.username===expected.bot_username,'BOT_IDENTITY_MISMATCH');
+  const webhook=pollApi_(c,agent,token,'getWebhookInfo');
+  require_(webhook&&webhook.url==='','WEBHOOK_ACTIVE_OR_UNVERIFIED');
+  const options={scope,language_code:''};
+  const before=menuCommands_(pollApi_(c,agent,token,'getMyCommands',options));
+  const tags=GROUP_COMMANDS.map(({command,description})=>({command,description}));
+  const names=new Set(tags.map(x=>x.command));
+  const desired=menuCommands_(before.filter(x=>!names.has(x.command)).concat(tags));
+  if(JSON.stringify(before)===JSON.stringify(desired))return {status:'unchanged',commands:desired.map(x=>x.command)};
+  // Manual-only, narrowly scoped mutation; no default/global menu is touched.
+  const ok=pollApi_(c,agent,token,'setMyCommands',Object.assign({},options,{commands:desired}));
+  require_(ok===true,'MENU_SYNC_REJECTED');
+  const after=menuCommands_(pollApi_(c,agent,token,'getMyCommands',options));
+  require_(JSON.stringify(after)===JSON.stringify(desired),'MENU_SYNC_READBACK_MISMATCH');
+  return {status:'synced',commands:after.map(x=>x.command)};
+}
+/** Optional editor action after separate cutover approval; never invoked by a trigger. */
+function syncBotCommands() {
+  const p=PropertiesService.getScriptProperties();
+  require_(mode_(p)==='active','RELAY_NOT_ACTIVE');
+  return withLock_(()=>{
+    const c=config_(p),summary={};
+    require_(!stopped_(c),'RELAY_STOPPED');
+    const chat=Number(c.chat),owner=Number(c.owner);
+    require_(Number.isSafeInteger(chat)&&chat<0&&Number.isSafeInteger(owner)&&owner>0,'MENU_GROUP_SCOPE_INVALID');
+    const scope={type:'chat_member',chat_id:chat,user_id:owner};
+    for(const agent of AGENTS){
+      if(stopped_(c))break;
+      if(!activeAgent_(c,agent))continue;
+      try{summary[agent]=syncCommandsFor_(c,agent,scope);}
+      catch(e){summary[agent]={status:'held',error_code:safeCode_(e,'MENU_SYNC_FAILED')};}
+    }
+    console.log('Menu synchronization:',JSON.stringify(summary));
+    return summary;
+  });
 }

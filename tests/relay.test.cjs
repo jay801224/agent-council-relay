@@ -18,7 +18,7 @@ function fixture(change = () => {}, extras = {}) {
       r.folder('inbox-'+id,id,inbox);
       r.props['BOT_TOKEN_'+id.toUpperCase()] = 'MOCK_'+id;
       r.props['WEBHOOK_SECRET_'+id.toUpperCase()] = 'mock-secret-'+id;
-      return {agent_id:id,inbox_folder_id:'inbox-'+id,inbox_path:'queue/inbox/'+id+'/',routing_enabled:true,routing_epoch:1,
+      return {agent_id:id,agent_group:i<4?'assistant_agent':'paid_cli',inbox_folder_id:'inbox-'+id,inbox_path:'queue/inbox/'+id+'/',routing_enabled:true,routing_epoch:1,
         telegram:{bot_username:'fixture_'+id+'_bot',bot_user_id:String(10000+i),sender_binding:'own_bot_only',
           verification_status:'verified',verification_evidence_ref:'synthetic-review-'+id}};
     })};
@@ -467,4 +467,165 @@ test('scheduled relay does not deliver for a bot with uncertain current webhook 
   r.webhookFetch=()=>response(200,{ok:true,result:{url:''}});
   const second=r.call('pollRelay');
   assert.equal(second.inbound.muse.status,'ok');assert.equal(second.outbound_attempted,1);assert.equal(r.sends.length,1);
+});
+
+const groupIDs=(r,g)=>r.registry.agents.filter(a=>a.routing_enabled&&a.agent_group===g).map(a=>a.agent_id).sort();
+const assignees=r=>orders(r).map(x=>x.data.assignee_agent_id).sort();
+for(const [command,group,count] of [['tag_agents','assistant_agent',4],['tag_cli','paid_cli',2],['tag_all',null,6]]) test('canonical /'+command+' fanout and bare health gating',()=>{
+  const r=fixture();
+  assert.equal(r.post('duet','/'+command+'@fixture_duet_bot'),'ok');
+  assert.equal(orders(r).length,count);
+  assert.deepEqual(assignees(r),group?groupIDs(r,group):[...agents].sort());
+  for(const {data:d} of orders(r)){
+    assert.equal(d.goal,'/status');
+    assert.deepEqual(d.allowed_actions,['read_worker_status']);
+    assert.equal(d.require_owner_confirmation,false);
+    assert.match(d.acceptance_criteria.join(' '),/worker|timestamp|證據/i);
+  }
+});
+test('group fanout follows registry membership rather than hardcoded names, excluding disabled rows',()=>{
+  const r=fixture(reg=>{
+    reg.agents.find(a=>a.agent_id==='duet').agent_group='paid_cli';
+    reg.agents.find(a=>a.agent_id==='claude').agent_group='assistant_agent';
+    reg.agents.find(a=>a.agent_id==='muse').routing_enabled=false;
+  });
+  assert.equal(r.post('grokbot','/tag_agents review synthetic evidence'),'ok');
+  assert.deepEqual(assignees(r),groupIDs(r,'assistant_agent'));
+  assert.ok(assignees(r).includes('claude'));assert.ok(!assignees(r).includes('duet'));assert.ok(!assignees(r).includes('muse'));
+  for(const {data:d} of orders(r)){
+    assert.equal(d.goal,'review synthetic evidence');assert.equal(d.require_owner_confirmation,true);
+    assert.deepEqual(d.allowed_actions,['review_authenticated_request']);
+  }
+});
+for(const bad of [undefined,'unknown','Assistant_Agent'])test('invalid or missing agent_group fails closed: '+String(bad),()=>{
+  const r=fixture(reg=>{reg.agents[2].agent_group=bad;});
+  assert.throws(()=>r.post('muse','/tag_all'));assert.equal(orders(r).length,0);assert.equal(r.calls.length,0);
+});
+test('wrong explicit bot mention, unauthorized sender/chat/topic, and disabled ingress cannot route group tags',()=>{
+  const r=fixture(reg=>{reg.agents.find(a=>a.agent_id==='duet').routing_enabled=false;});
+  for(const [agent,command,msg] of [
+    ['muse','/tag_all@fixture_grokbot_bot',{}],['muse','/tag_agents',{from:{id:987654,is_bot:false}}],
+    ['muse','/tag_cli',{chat:{id:-1}}],['muse','/tag_all',{message_thread_id:999}],['duet','/tag_all',{}],
+  ])assert.notEqual(r.post(agent,command,msg),'ok');
+  assert.equal(orders(r).length,0);assert.equal(r.calls.length,0);
+});
+test('canonical tag replay delivered to different bots deduplicates same message origin',()=>{
+  const r=fixture();
+  assert.equal(r.post('muse','/tag_all shared synthetic evidence'),'ok');
+  assert.equal(r.post('openbot','/tag_all shared synthetic evidence'),'ok');
+  assert.equal(r.post('doradot','/tag_all shared synthetic evidence'),'ok');
+  assert.equal(orders(r).length,6);assert.equal(r.records('ingress_manifest').length,1);
+});
+test('legacy /tagall remains maintainer-only',()=>{
+  const r=fixture();
+  assert.notEqual(r.post('duet','/tagall synthetic evidence'),'ok');
+  assert.equal(r.post('muse','/tagall synthetic evidence'),'ok');assert.equal(orders(r).length,6);
+});
+for(const text of ['status','ping','/status','/ping'])test('exact status/ping command is read-only for every group: '+text,()=>{
+  const r=fixture();assert.equal(r.post('duet','/tag_all '+text),'ok');
+  for(const {data:d} of orders(r)){
+    assert.equal(d.require_owner_confirmation,false);assert.deepEqual(d.allowed_actions,['read_worker_status']);
+  }
+});
+test('assistant group receives truthful own remaining quota/source/time criteria; paid CLI does not',()=>{
+  const r=fixture();assert.equal(r.post('muse','/tag_all synthetic review'),'ok');
+  for(const {data:d} of orders(r)){
+    const criteria=d.acceptance_criteria.join(' ');
+    if(groupIDs(r,'assistant_agent').includes(d.assignee_agent_id)){
+      for(const p of [/查不到/,/quota|額度/i,/source|來源/i,/time|時間/i,/remaining|剩餘/i])assert.match(criteria,p);
+      assert.match(criteria,/guess|估|猜|推測/i);
+    }else{
+      assert.doesNotMatch(criteria,/查不到|quota|額度/i);
+    }
+  }
+});
+test('manual verification of all actual bot identities is read only in shadow mode',()=>{
+  const r=fixture(reg=>{reg.activation_status='proposed_not_activated';reg.activated_at=null;reg.transport.activation_status='proposed_not_activated';reg.transport.worker_wake_verified=false;},{RELAY_MODE:'shadow'});
+  const propsBefore={...r.props}, filesBefore=r.files.size, eventCount=r.events.length;
+  const result=r.call('verifyAllBotIdentities');
+  assert.equal(r.identityCalls.length,6);
+  assert.deepEqual(r.identityCalls.map(agentOf).sort(),[...agents].sort());
+  assert.deepEqual(r.props,propsBefore);assert.equal(r.files.size,filesBefore);assert.equal(r.events.length,eventCount);
+  assert.ok(!JSON.stringify(result).includes('MOCK_'));assert.ok(!JSON.stringify(result).includes('mock-secret'));
+  assert.equal(r.sends.length,0);assert.equal(r.updates.length,0);
+});
+const menuScope={type:'chat_member',chat_id:chat,user_id:owner};
+const commandCalls=(r,method)=>r.calls.filter(c=>c.url.endsWith('/'+method));
+function menuMock(r,initial={}) {
+  const menus=new Map(agents.map(a=>[a,(initial[a]||[]).map(x=>({...x}))]));
+  r.fetch=c=>{
+    const bot=agentOf(c);assert.ok(bot);
+    assert.deepEqual(c.payload.scope,menuScope);
+    assert.equal(c.payload.language_code,'');
+    if(c.url.endsWith('/getMyCommands'))return response(200,{ok:true,result:menus.get(bot)});
+    if(c.url.endsWith('/setMyCommands')){
+      menus.set(bot,c.payload.commands.map(x=>({...x})));
+      return response(200,{ok:true,result:true});
+    }
+    throw Error('Unexpected non-menu mock request');
+  };
+  return menus;
+}
+test('manual menu sync scoped to approved owner group, preserves unrelated commands and exact readback, idempotent',()=>{
+  const r=fixture();
+  const menus=menuMock(r,{muse:[{command:'help',description:'Existing help'},{command:'tag_all',description:'Old label'}]});
+  r.call('syncBotCommands');
+  assert.equal(commandCalls(r,'setMyCommands').length,6);
+  assert.equal(commandCalls(r,'getMyCommands').length,12);
+  for(const a of agents){
+    const commandNames=menus.get(a).map(x=>x.command);
+    for(const tag of ['tag_agents','tag_cli','tag_all'])assert.equal(commandNames.filter(x=>x===tag).length,1);
+    assert.ok(menus.get(a).every(x=>typeof x.description==='string'&&x.description.length>0));
+    const calls=r.calls.filter(c=>agentOf(c)===a);
+    assert.deepEqual(calls.map(c=>c.url.split('/').at(-1)),['getMe','getWebhookInfo','getMyCommands','setMyCommands','getMyCommands']);
+  }
+  assert.deepEqual(menus.get('muse').find(x=>x.command==='help'),{command:'help',description:'Existing help'});
+  assert.notEqual(menus.get('muse').find(x=>x.command==='tag_all').description,'Old label');
+  r.calls.length=0;r.call('syncBotCommands');
+  assert.equal(commandCalls(r,'setMyCommands').length,0);assert.equal(commandCalls(r,'getMyCommands').length,6);
+});
+for(const gate of ['disabled','shadow','STOP','PAUSE','lock'])test('manual menu gated before API calls: '+gate,()=>{
+  const r=fixture();menuMock(r);
+  if(gate==='disabled'||gate==='shadow')r.props.RELAY_MODE=gate;
+  else if(gate==='lock')r.setLocked(true);else r.control.createFile(gate,'stop');
+  try{r.call('syncBotCommands');}catch{}
+  assert.equal(r.calls.length,0);
+});
+test('manual menu skips disabled row and swapped identity, does not edit active webhook bot',()=>{
+  const r=fixture(reg=>{reg.agents.find(a=>a.agent_id==='duet').routing_enabled=false;});menuMock(r);
+  [r.props.BOT_TOKEN_MUSE,r.props.BOT_TOKEN_GROKBOT]=[r.props.BOT_TOKEN_GROKBOT,r.props.BOT_TOKEN_MUSE];
+  r.webhookFetch=c=>response(200,{ok:true,result:{url:agentOf(c)==='doradot'?'https://fixture.invalid/webhook':''}});
+  try{r.call('syncBotCommands');}catch{}
+  const writes=commandCalls(r,'setMyCommands').map(agentOf);
+  for(const agent of ['duet','muse','grokbot','doradot'])assert.ok(!writes.includes(agent));
+  // At least a valid unaffected bot can proceed; per-bot errors need not poison all menus.
+  assert.ok(writes.includes('claude')||writes.includes('openbot'));
+});
+for(const failure of ['malformed menu','over100','set error','readback mismatch'])test('manual menu fail closed and never retries: '+failure,()=>{
+  const r=fixture();menuMock(r);const good=r.fetch;
+  let reads=0;
+  r.fetch=c=>{
+    if(agentOf(c)!=='muse')return good(c);
+    if(c.url.endsWith('/getMyCommands')){
+      reads++;
+      if(failure==='malformed menu')return response(200,{ok:true,result:{bad:true}});
+      if(failure==='over100')return response(200,{ok:true,result:Array.from({length:100},(_,i)=>({command:'existing_'+i,description:'Existing'}))});
+      if(failure==='readback mismatch'&&reads===2)return response(200,{ok:true,result:[]});
+    }
+    if(c.url.endsWith('/setMyCommands')&&failure==='set error')return response(500,{ok:false,error_code:500});
+    return good(c);
+  };
+  const result=(()=>{try{return r.call('syncBotCommands');}catch(e){return {error:e.message};}})();
+  assert.equal(commandCalls(r,'setMyCommands').filter(c=>agentOf(c)==='muse').length,['malformed menu','over100'].includes(failure)?0:1);
+  assert.ok(reads<=2);
+  // An unsuccessful or unverified readback must not be represented as a verified success.
+  const m=result?.muse||result?.agents?.muse||result?.results?.muse||result;
+  assert.notEqual(m?.status,'ok');assert.notEqual(m?.status,'verified');
+});
+test('scheduled polling and outbound path never invoke optional manual menu',()=>{
+  const r=ready();menuMock(r);
+  // Allow only normal Telegram send in addition to menu mock.
+  const orig=r.fetch;r.fetch=c=>c.url.endsWith('/sendMessage')?response(200,r.receipt()):orig(c);
+  r.call('pollRelay');assert.equal(commandCalls(r,'getMyCommands').length,0);
+  assert.equal(commandCalls(r,'setMyCommands').length,0);assert.equal(r.sends.length,1);
 });
