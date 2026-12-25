@@ -11,7 +11,7 @@ const response = (code, data) => ({getResponseCode: () => code, getContentText: 
 function harness(initial = {}) {
   const props = {...initial}, folders = new Map(), files = new Map(), calls = [], events = [];
   let tick = Date.parse('2026-12-25T00:00:00Z'), seq = 0, locked = false;
-  const rig = {props, folders, files, calls, identityCalls:[], get sends(){return calls.filter(c=>c.url.endsWith('/sendMessage'));}, events, advance: (ms) => { tick += ms; }};
+  const rig = {props, folders, files, calls, identityCalls:[], get updates(){return calls.filter(c=>c.url.endsWith('/getUpdates'));}, get sends(){return calls.filter(c=>c.url.endsWith('/sendMessage'));}, events, advance: (ms) => { tick += ms; }};
   function folder(id, name = id, parent = null) {
     const f = {
       id, name, parent, getId: () => id, getName: () => name,
@@ -49,6 +49,8 @@ function harness(initial = {}) {
     setProperties: (p) => {for (const [k,v] of Object.entries(p)) store.setProperty(k,v); return store;},
     deleteProperty: (k) => {delete props[k]; return store;},
   };
+  rig.setLocked = (value) => {locked=value;};
+  rig.store = store;
   const lock = {tryLock: () => {if (locked) return false; locked=true; return true;}, waitLock: () => {if (!lock.tryLock()) throw Error('locked');}, releaseLock: () => {locked=false;}};
   const lookup = (map,id) => {if (!map.has(id)) throw Error('fixture missing ID'); return map.get(id);};
   const ctx = vm.createContext({
@@ -66,7 +68,7 @@ function harness(initial = {}) {
       getUuid: () => crypto.randomUUID(), sleep: () => {throw Error('offline test must not sleep');},
     },
     UrlFetchApp: {fetch: (url, opts) => {
-      const call = {url, payload: opts?.payload ? JSON.parse(opts.payload) : null, events: [...events]};
+      const call = {url, method:opts?.method, payload: opts?.payload ? JSON.parse(opts.payload) : null, events: [...events]};
       calls.push(call);
       if (url.endsWith('/getMe')) {
         rig.identityCalls.push(call);
@@ -74,6 +76,8 @@ function harness(initial = {}) {
         const id = ['muse','grokbot','doradot','duet','claude','openbot'].indexOf(who);
         return rig.identityFetch ? rig.identityFetch(call) : response(200,{ok:id>=0,result:{id:10000+id,is_bot:true,username:'fixture_'+who+'_bot'}});
       }
+      if (url.endsWith('/getWebhookInfo')) return rig.webhookFetch ? rig.webhookFetch(call) : response(200,{ok:true,result:{url:''}});
+      if (url.endsWith('/getUpdates')) return rig.updateFetch ? rig.updateFetch(call) : response(200,{ok:true,result:[]});
       if (!rig.fetch) throw Error('Unexpected mock fetch (no network)');
       return rig.fetch(call);
     }},

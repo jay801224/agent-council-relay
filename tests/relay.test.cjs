@@ -28,10 +28,10 @@ function fixture(change = () => {}, extras = {}) {
   r.props.PROTOCOL_SCHEMA_FILE_ID=r.control.createFile('protocol.json',JSON.stringify(schema)).id;
   r.props.AGENT_REGISTRY_SHA256=sha(JSON.stringify(registry)); r.props.PROTOCOL_SCHEMA_SHA256=sha(JSON.stringify(schema));
   r.props.RELAY_REGISTRY_VERSION="1"; r.props.RELAY_ROUTING_EPOCH="1";
-  r.post=(bot='muse',text='/ask@fixture_'+bot+'_bot synthetic request',msg={},params={})=>r.call('doPost',{
-    parameter:{bot,secret:'mock-secret-'+bot,...params},postData:{contents:JSON.stringify({update_id:6001,
-      message:{date:Math.floor(Date.parse("2026-12-25T00:00:00Z")/1000),chat:{id:chat},from:{id:owner,is_bot:false},message_id:origin,message_thread_id:topic,text,...msg}})}
-  }).getContent();
+  r.makeUpdate=(bot='muse',text='/ask@fixture_'+bot+'_bot synthetic request',msg={},update_id=6001)=>({
+    update_id,message:{date:Math.floor(Date.parse('2026-12-25T00:00:00Z')/1000),chat:{id:chat},
+    from:{id:owner,is_bot:false},message_id:origin,message_thread_id:topic,text,...msg}});
+  r.post=(bot,text,msg)=>r.call('intake_',r.call('config_',r.store),bot||'muse',r.makeUpdate(bot,text,msg));
   return r;
 }
 const orders = r => r.records('order');
@@ -50,7 +50,7 @@ test('missing/unverified bot, wrong route and sender/chat/topic rejected',()=>{
   for (const [bot,body,msg,params] of [
     ['absent'],['muse','/ask@fixture_doradot_bot synthetic request'],
     ['muse',undefined,{from:{id:987654,is_bot:false}}],['muse',undefined,{chat:{id:-9988}}],
-    ['muse',undefined,{message_thread_id:999}],['muse',undefined,{}, {secret:'wrong'}],
+    ['muse',undefined,{message_thread_id:999}],
   ]) assert.notEqual(r.post(bot,body,msg,params),'ok');
   assert.equal(orders(r).length,0); assert.equal(r.sends.length,0);
 });
@@ -82,7 +82,7 @@ for(const outcome of ['missing','partial']) test('incomplete create throws inste
 });
 test('disabled mode avoids inbound and outbound effects',()=>{
   const r=fixture(undefined,{RELAY_MODE:'disabled'});
-  assert.throws(()=>r.post()); r.call('pollResults'); assert.equal(orders(r).length,0);
+  r.call('pollUpdates'); r.call('pollResults'); assert.equal(orders(r).length,0);
   assert.equal(r.sends.length,0);
 });
 test('legacy result is not replayed',()=>{
@@ -199,7 +199,7 @@ test('missing dedicated sender token never falls back',()=>{
 });
 test('shadow mode does not acknowledge valid webhook or attempt existing result',()=>{
   const r=ready();r.props.RELAY_MODE='shadow';
-  assert.throws(()=>r.post('muse','/ask@fixture_muse_bot stopped',{message_id:75}));
+  r.call('pollUpdates');
   r.call('pollResults');assert.equal(orders(r).length,1);assert.equal(r.sends.length,0);
 });
 test('intent persisted without known outcome must not cause a retry',()=>{
@@ -209,7 +209,7 @@ test('intent persisted without known outcome must not cause a retry',()=>{
   r.onCreate=undefined;r.advance(86400000);r.call('pollResults');
   assert.equal(r.sends.length,1);assert.equal(r.records('delivery_outcome').at(-1)?.data.status,'unknown');
 });
-for(const [label, property] of [['token','BOT_TOKEN_'],['secret','WEBHOOK_SECRET_']]) test('duplicate dedicated '+label+' is invalid configuration',()=>{
+for(const [label, property] of [['token','BOT_TOKEN_']]) test('duplicate dedicated '+label+' is invalid configuration',()=>{
   const r=fixture();
   r.props[property+'DUET']=r.props[property+'MUSE'];
   assert.throws(()=>r.post());assert.equal(orders(r).length,0);assert.equal(r.sends.length,0);
@@ -242,4 +242,229 @@ test('explicit preactivation bot identity check is read-only',()=>{
   assert.equal(answer.observed_bot_username,'fixture_muse_bot');
   assert.equal(answer.match,true);
   assert.equal(r.identityCalls.length,1);assert.equal(r.sends.length,0);assert.equal(r.events.length,existing);
+});
+
+const agentOf=c=>/^https:\/\/api\.telegram\.org\/botMOCK_([a-z]+)\//.exec(c.url)?.[1];
+const offset=(r,agent='muse')=>JSON.parse(r.props['POLL_OFFSET_'+agent.toUpperCase()]||'null');
+const getBatch=(r,updates)=>{r.updateFetch=c=>response(200,{ok:true,result:updates(agentOf(c),c)||[]});};
+const poll=r=>r.call('pollUpdates');
+function assertOffset(r,agent,next) {
+  const state=offset(r,agent); assert.ok(state,'missing committed cursor '+agent);
+  assert.equal(state.next_offset,next);assert.equal(state.agent_id,agent);
+  assert.equal(state.environment,'fixture');assert.equal(state.registry_version,1);assert.equal(state.routing_epoch,1);
+  assert.equal(String(state.bot_user_id),String(10000+agents.indexOf(agent)));
+  const file=r.files.get(state.receipt_file_id);assert.ok(file);assert.equal(file.parent.id,'control');assert.equal(state.receipt_sha256,sha(file.content));
+  const record=JSON.parse(file.content);assert.equal(record.record_type,'poll_ingress_receipt');return record;
+}
+test('poller independently verifies and reads all six bots, exact options and committed cursor',()=>{
+  const r=fixture();
+  getBatch(r,(agent,c)=>c.payload.offset===0?[r.makeUpdate(agent,undefined,{message_id:origin+agents.indexOf(agent)},6001+agents.indexOf(agent))]:[]);
+  poll(r);
+  assert.equal(r.updates.length,6);assert.equal(r.identityCalls.length,6);
+  for(const agent of agents) {
+    const idx=agents.indexOf(agent), call=r.updates.find(c=>agentOf(c)===agent);
+    assert.equal(call.method.toLowerCase(),'post');assert.deepEqual(call.payload,{offset:0,limit:10,timeout:0,allowed_updates:['message']});
+    assert.equal(assertOffset(r,agent,6002+idx).disposition,'ok');
+    const order=orders(r).find(x=>x.data.assignee_agent_id===agent);assert.ok(order);
+    assert.equal(order.file.parent.id,'inbox-'+agent);
+  }
+  assert.equal(orders(r).length,6);
+  poll(r);assert.equal(r.updates.length,12);assert.equal(orders(r).length,6);
+  for(const agent of agents) assert.equal(r.updates.filter(c=>agentOf(c)===agent)[1].payload.offset,6002+agents.indexOf(agent));
+});
+test('fanout durability before cursor and receipt; failed lower update prevents advancing past it',()=>{
+  const r=fixture();
+  const batch=[r.makeUpdate('muse','/tagall first synthetic',{message_id:101},20),r.makeUpdate('muse',undefined,{message_id:102},21)];
+  getBatch(r,(a,c)=>a==='muse'?batch.filter(x=>x.update_id>=c.payload.offset):[]);
+  let fail=true;r.onCreate=f=>{if(f.id==='inbox-duet'&&fail){fail=false;return 'lost-response';}};
+  poll(r);assert.equal(offset(r),null);
+  assert.ok(orders(r).some(x=>x.data.assignee_agent_id==='duet'));
+  assert.ok(!orders(r).some(x=>x.data.source.message_id==='102'));
+  poll(r);assert.equal(assertOffset(r,'muse',22).disposition,'ok');
+  assert.equal(orders(r).filter(x=>x.data.source.message_id==='101').length,6);
+  assert.equal(orders(r).filter(x=>x.data.source.message_id==='102').length,1);
+});
+for(const behavior of ['missing','partial']) test('failed receipt write cannot advance cursor: '+behavior,()=>{
+  const r=fixture();getBatch(r,a=>a==='muse'?[r.makeUpdate()]:[]);
+  r.onCreate=(f,n,s)=>{try{if(JSON.parse(s).record_type==='poll_ingress_receipt')return behavior;}catch{}};
+  poll(r);assert.equal(offset(r),null);assert.equal(orders(r).length,1);
+  assert.equal(r.updates.find(c=>agentOf(c)==='muse').payload.offset,0);
+});
+test('duplicate from second poll creates no repeated executable order',()=>{
+  const r=fixture();getBatch(r,a=>a==='muse'?[r.makeUpdate()]:[]);
+  poll(r);const old=offset(r);poll(r);assert.equal(orders(r).length,1);
+  assert.equal(offset(r).next_offset,old.next_offset);
+});
+test('ignored untrusted and old stale updates advance only with minimal evidence',()=>{
+  const r=fixture();getBatch(r,a=>a==='muse'?[r.makeUpdate('muse','private untrusted content',{from:{id:987654,is_bot:false}},11),r.makeUpdate('muse','/ask@fixture_muse_bot stale private content',{date:Math.floor(Date.parse('2026-12-23T00:00:00Z')/1000)},12)]:[]);
+  poll(r);assert.equal(orders(r).length,0);assert.equal(assertOffset(r,'muse',13).disposition,'stale');
+  const records=r.records('poll_ingress_receipt');assert.deepEqual(records.map(x=>x.data.disposition).sort(),['ignored','stale']);
+  assert.ok(![...r.files.values()].some(f=>f.content.includes('private content')||f.content.includes('private untrusted')));
+});
+for(const kind of ['missing','tamper','wrong scope']) test('invalid prior offset fails closed: '+kind,()=>{
+  const r=fixture();getBatch(r,a=>a==='muse'?[r.makeUpdate()]:[]);
+  poll(r);const old=offset(r);assert.ok(old);
+  if(kind==='missing')r.files.delete(old.receipt_file_id);
+  if(kind==='tamper')r.files.get(old.receipt_file_id).content+=' ';
+  if(kind==='wrong scope')r.props.POLL_OFFSET_MUSE=JSON.stringify({...old,routing_epoch:7});
+  r.calls.length=0;poll(r);assert.ok(!r.updates.some(c=>agentOf(c)==='muse'));
+  assert.ok(r.updates.some(c=>agentOf(c)==='duet'));
+});
+test('five-day inactive cursor resets only to offset zero',()=>{
+  const r=fixture();getBatch(r,(a,c)=>a==='muse'&&c.payload.offset===0?[r.makeUpdate()]:[]);
+  poll(r);assertOffset(r,'muse',6002);
+  r.advance(5*86400000+1000);r.calls.length=0;getBatch(r,()=>[]);
+  poll(r);assert.equal(r.updates.find(c=>agentOf(c)==='muse').payload.offset,0);
+});
+test('concurrent lock contention causes no poll API calls or commits',()=>{
+  const r=fixture();r.setLocked(true);
+  try{poll(r);}catch{}
+  assert.equal(r.calls.length,0);assert.equal(orders(r).length,0);
+});
+for(const batch of [[{update_id:2},{update_id:1}],[{update_id:1},{update_id:1}],[{update_id:0}],[{update_id:9007199254740992}],{},[{update_id:'3'}]]) test('malformed or unordered batch fails closed: '+JSON.stringify(batch),()=>{
+  const r=fixture();getBatch(r,a=>a==='muse'?batch:[]);
+  // Explicit non-array object retained; no side effects should occur.
+  poll(r);assert.equal(offset(r),null);assert.equal(orders(r).length,0);
+});
+test('active webhook skips getUpdates for that bot, other agents continue',()=>{
+  const r=fixture();r.webhookFetch=c=>response(200,{ok:true,result:{url:agentOf(c)==='muse'?'https://fixture.invalid/webhook':''}});
+  poll(r);assert.ok(!r.updates.some(c=>agentOf(c)==='muse'));assert.equal(offset(r),null);
+  assert.ok(r.updates.some(c=>agentOf(c)==='doradot'));
+});
+for(const failure of ['409','transport','malformed']) test('poll failure no cursor advance, others continue: '+failure,()=>{
+  const r=fixture();r.updateFetch=c=>{
+    if(agentOf(c)==='muse'){
+      if(failure==='transport')throw Error('mock timeout');
+      if(failure==='409')return response(409,{ok:false,error_code:409});
+      return response(200,{ok:true,result:{}});
+    }
+    return response(200,{ok:true,result:agentOf(c)==='duet'?[r.makeUpdate('duet')]:[]});
+  };
+  poll(r);assert.equal(offset(r),null);assertOffset(r,'duet',6002);
+});
+test('429 cooldown prevents getUpdates before retry_after, does not block independent bot',()=>{
+  const r=fixture();r.updateFetch=c=>agentOf(c)==='muse'?response(429,{ok:false,error_code:429,parameters:{retry_after:120}}):response(200,{ok:true,result:[]});
+  poll(r);assert.equal(offset(r),null);r.calls.length=0;r.advance(60_000);poll(r);
+  assert.ok(!r.updates.some(c=>agentOf(c)==='muse'));assert.ok(r.updates.some(c=>agentOf(c)==='duet'));
+  r.advance(61_000);r.calls.length=0;poll(r);assert.ok(r.updates.some(c=>agentOf(c)==='muse'));
+});
+for(const flag of ['disabled','shadow','STOP','PAUSE']) test('poller no API in '+flag,()=>{
+  const r=fixture();
+  if(flag==='disabled'||flag==='shadow')r.props.RELAY_MODE=flag;else r.control.createFile(flag,'stop');
+  poll(r);assert.equal(r.calls.length,0);assert.equal(orders(r).length,0);
+});
+test('old public webhook/get endpoints cannot ingest; setupWebhooks absent',()=>{
+  const r=fixture();for(const fn of ['doPost','doGet'])assert.throws(()=>r.call(fn,{parameter:{action:'flush'}}),/POLLING_ONLY/);
+  assert.throws(()=>r.call('setupWebhooks','muse'));assert.equal(r.calls.length,0);assert.equal(orders(r).length,0);
+});
+test('poll token swap rejects before getUpdates, other valid bots continue',()=>{
+  const r=fixture();[r.props.BOT_TOKEN_MUSE,r.props.BOT_TOKEN_DUET]=[r.props.BOT_TOKEN_DUET,r.props.BOT_TOKEN_MUSE];
+  poll(r);assert.ok(!r.updates.some(c=>['muse','duet'].includes(agentOf(c))));assert.ok(r.updates.some(c=>agentOf(c)==='claude'));assert.equal(orders(r).length,0);
+});
+
+// Model server acknowledgement: only a *later* request offset removes a queued update.
+function mockTelegramQueue(r, agent, initial) {
+  let pending=initial.slice();
+  const acked=[];
+  r.updateFetch=c=>{
+    if(agentOf(c)!==agent)return response(200,{ok:true,result:[]});
+    const n=c.payload.offset;
+    for(const u of pending.filter(u=>u.update_id<n))acked.push(u.update_id);
+    pending=pending.filter(u=>u.update_id>=n);
+    return response(200,{ok:true,result:pending.slice(0,c.payload.limit)});
+  };
+  return {acked, replace:updates=>{pending=updates.slice();}, pending:()=>pending.map(u=>u.update_id)};
+}
+test('generation reset permits same Telegram update ID with different disposition and new origin',()=>{
+  const r=fixture();
+  const server=mockTelegramQueue(r,'muse',[r.makeUpdate('muse','private ignored',{from:{id:999}},77)]);
+  poll(r);
+  const first=assertOffset(r,'muse',78);assert.equal(first.disposition,'ignored');
+  const old=offset(r);assert.equal(orders(r).length,0);
+  poll(r);assert.deepEqual(server.acked,[77]);
+  r.advance(5*86400000+1000);
+  server.replace([r.makeUpdate('muse',undefined,{message_id:109,date:Math.floor(Date.parse('2026-12-30T00:00:01Z')/1000)},77)]);
+  poll(r);const next=assertOffset(r,'muse',78);
+  assert.equal(next.disposition,'ok');assert.notEqual(next.generation,first.generation);
+  assert.notEqual(offset(r).receipt_file_id,old.receipt_file_id);assert.equal(orders(r).length,1);
+  poll(r);assert.deepEqual(server.acked,[77,77]);assert.equal(orders(r).length,1);
+});
+for(const fault of ['receipt lost response','cursor property throws']) test('reset generation remains deterministic across '+fault,()=>{
+  const r=fixture();
+  const server=mockTelegramQueue(r,'muse',[r.makeUpdate('muse',undefined,{message_id:110},88)]);
+  poll(r);poll(r);assert.deepEqual(server.acked,[88]);
+  const old=offset(r);r.advance(5*86400000+2000);
+  server.replace([r.makeUpdate('muse',undefined,{message_id:111,date:Math.floor(Date.parse('2026-12-30T00:00:02Z')/1000)},88)]);
+  if(fault==='receipt lost response')r.onCreate=(f,n,s)=>{
+    if(n.startsWith('poll-ingress-'))return 'lost-response';
+  };
+  else r.onSet=k=>{if(k==='POLL_OFFSET_MUSE')throw Error('mock property write failed');};
+  poll(r);assert.deepEqual(offset(r),old);
+  assert.deepEqual(server.pending(),[88]);assert.equal(orders(r).length,2);
+  const afterFailure=r.records('poll_ingress_receipt').find(x=>x.data.generation!==old.generation);
+  assert.ok(afterFailure);assert.notEqual(afterFailure.data.generation,old.generation);
+  r.onCreate=undefined;r.onSet=undefined;
+  poll(r);assertOffset(r,'muse',89);assert.equal(offset(r).receipt_file_id,afterFailure.file.id);
+  assert.equal(r.records('poll_ingress_receipt').length,2);assert.deepEqual(server.pending(),[88]);
+  poll(r);assert.deepEqual(server.pending(),[]);assert.deepEqual(server.acked,[88,88]);
+});
+for(const condition of ['409','webhook']) test('persistent poll hold '+condition+' suppresses affected outbound and intake after condition clears',()=>{
+  const r=ready('muse');
+  if(condition==='409')r.updateFetch=c=>agentOf(c)==='muse'?response(409,{ok:false,error_code:409}):response(200,{ok:true,result:[]});
+  else r.webhookFetch=c=>response(200,{ok:true,result:{url:agentOf(c)==='muse'?'https://fixture.invalid/live':''}});
+  poll(r);const hold=JSON.parse(r.props.POLL_HOLD_MUSE);
+  assert.equal(hold.reason,condition==='409'?'POLL_CONFLICT':'WEBHOOK_ACTIVE_OR_UNVERIFIED');assert.equal(hold.agent_id,'muse');
+  r.updateFetch=undefined;r.webhookFetch=undefined;r.advance(86400000);
+  r.calls.length=0;poll(r);r.call('pollResults');
+  assert.ok(r.calls.every(c=>agentOf(c)!=='muse'));assert.equal(r.records('delivery_intent').length,0);
+  assert.ok(r.updates.some(c=>agentOf(c)==='duet'));
+});
+test('malformed non-JSON HTTP 429 preserves minimum cooldown and no cursor advance',()=>{
+  const r=ready('muse');
+  r.updateFetch=c=>agentOf(c)==='muse'?{getResponseCode:()=>429,getContentText:()=>'<html>busy</html>'}:response(200,{ok:true,result:[]});
+  poll(r);assert.equal(offset(r),null);assert.ok(r.props.POLL_BACKOFF_MUSE);
+  r.calls.length=0;r.advance(59_000);poll(r);r.call('pollResults');
+  assert.ok(r.calls.every(c=>agentOf(c)!=='muse'));assert.ok(r.updates.some(c=>agentOf(c)==='duet'));
+  r.advance(2_000);r.calls.length=0;poll(r);assert.ok(r.updates.some(c=>agentOf(c)==='muse'));
+});
+for(const flag of ['RELAY_STOP','RELAY_MODE']) {
+  const trigger=r=>{r.props[flag]=flag==='RELAY_STOP'?'true':'shadow';};
+  test(flag+' changed during getUpdates response prevents intake, receipt and later polling',()=>{
+    const r=fixture();
+    r.updateFetch=c=>{trigger(r);return response(200,{ok:true,result:[r.makeUpdate()]});};
+    poll(r);assert.equal(r.updates.length,1);assert.equal(orders(r).length,0);
+    assert.equal(r.records('poll_ingress_receipt').length,0);assert.equal(offset(r),null);
+  });
+  test(flag+' changed during outbound intent write prevents send, no later resend',()=>{
+    const r=ready();
+    r.onCreate=(f,n)=>{if(n.endsWith('.delivery-intent.json'))trigger(r);};
+    r.call('pollResults');assert.equal(r.sends.length,0);
+    assert.equal(r.records('delivery_intent').length,1);
+    r.onCreate=undefined;delete r.props.RELAY_STOP;r.props.RELAY_MODE='active';r.call('pollResults');
+    assert.equal(r.sends.length,0);assert.equal(r.records('delivery_outcome').at(-1)?.data.status,'unknown');
+  });
+}
+test('failed lower-order commit property prevents receipt/cursor/Telegram acknowledgement until retry',()=>{
+  const r=fixture();
+  const first=r.makeUpdate('muse',undefined,{message_id:112},44);
+  const second=r.makeUpdate('muse',undefined,{message_id:113},45);
+  const server=mockTelegramQueue(r,'muse',[first,second]);
+  r.onSet=k=>{if(k.startsWith('ORDER_COMMIT_'))throw Error('mock order pin write error');};
+  poll(r);assert.equal(offset(r),null);assert.equal(r.records('poll_ingress_receipt').length,0);
+  assert.equal(orders(r).length,1);assert.deepEqual(server.pending(),[44,45]);
+  r.onSet=undefined;poll(r);assertOffset(r,'muse',46);
+  assert.equal(orders(r).length,2);assert.deepEqual(server.pending(),[44,45]);
+  poll(r);assert.deepEqual(server.acked,[44,45]);assert.equal(orders(r).length,2);
+});
+
+test('scheduled relay does not deliver for a bot with uncertain current webhook check',()=>{
+  const r=ready('muse');
+  r.webhookFetch=c=>agentOf(c)==='muse'?response(200,{ok:true,result:{}}):response(200,{ok:true,result:{url:''}});
+  r.updateFetch=()=>response(200,{ok:true,result:[]});
+  const first=r.call('pollRelay');
+  assert.equal(first.inbound.muse.status,'held');assert.equal(first.inbound.duet.status,'ok');
+  assert.equal(first.outbound_attempted,0);assert.equal(r.sends.length,0);
+  r.webhookFetch=()=>response(200,{ok:true,result:{url:''}});
+  const second=r.call('pollRelay');
+  assert.equal(second.inbound.muse.status,'ok');assert.equal(second.outbound_attempted,1);assert.equal(r.sends.length,1);
 });

@@ -1,9 +1,10 @@
 /**
  * AgentCouncil protocol 1.0 relay. Transport only; never claims agent work.
- * All production configuration is explicit. No webhook/trigger is installed here.
+ * Polling only. All configuration is explicit; no trigger is installed here.
  */
 const AGENTS = ['muse','grokbot','doradot','duet','claude','openbot'];
 const MAX_RESULTS = 5, MAX_RETRIES = 3, MAX_TEXT = 3400;
+const MAX_UPDATES = 10, OFFSET_MAX_AGE_MS = 5*24*60*60*1000;
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bsk-[A-Za-z0-9_-]{16,}\b/,
   /\bghp_[A-Za-z0-9]{20,}\b/, /\bAIza[0-9A-Za-z_-]{30,}\b/,
@@ -24,7 +25,6 @@ function idFrom_(x) {
   return x === undefined || x === null ? '' : String(x);
 }
 function intval_(x) { return typeof x === 'number' && Number.isSafeInteger(x) && x > 0 && x <= 9999; }
-function text_(s) { return ContentService.createTextOutput(s); }
 function digest_(bytes) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,bytes)
     .map(b => ('0'+(b&255).toString(16)).slice(-2)).join('');
@@ -42,12 +42,6 @@ function mode_(p) {
   const m=prop_(p,'RELAY_MODE')||'disabled';
   require_(['disabled','shadow','active'].includes(m),'INVALID_MODE');
   return m;
-}
-function auth_(p,agent,secret) {
-  if (!AGENTS.includes(agent)) return false;
-  const expected=prop_(p,'WEBHOOK_SECRET_'+agent.toUpperCase());
-  // Compare hashes rather than logging or reflecting supplied secrets.
-  return str_(expected)&&typeof secret==='string'&&hash_(secret)===hash_(expected);
 }
 function unique_(it,code) {
   if(!it.hasNext()) return null;
@@ -161,7 +155,7 @@ function config_(p) {
   const root=unique_(queue.getParents(),'AMBIGUOUS_COUNCIL_ROOT');
   require_(root&&root.getName()==='AgentCouncil'&&exactParent_(queue,root)&&control.getId()===prop_(p,'RELAY_CONTROL_FOLDER_ID')&&control.getName()==='control'&&exactParent_(control,root),'CONTROL_MISMATCH');
   require_(folderChild_(root,'queue').getId()===queue.getId()&&folderChild_(root,'control').getId()===control.getId(),'COUNCIL_ROOT_MISMATCH');
-  const agents={}; const seenBots=new Set(), seenTokens=new Set(), seenSecrets=new Set();
+  const agents={}; const seenBots=new Set(), seenTokens=new Set();
   for(const a of registry.agents){
     require_(AGENTS.includes(a.agent_id)&&!own_(agents,a.agent_id)&&a.routing_epoch===epoch,'INVALID_AGENT');
     const entry={record:a};
@@ -171,9 +165,8 @@ function config_(p) {
       seenBots.add(tg.bot_user_id);
       if(mode==='active'){
         const tokenHash=hash_(requiredProp_(p,'BOT_TOKEN_'+a.agent_id.toUpperCase()));
-        const secretHash=hash_(requiredProp_(p,'WEBHOOK_SECRET_'+a.agent_id.toUpperCase()));
-        require_(!seenTokens.has(tokenHash)&&!seenSecrets.has(secretHash),'DUPLICATE_BOT_CREDENTIAL_BINDING');
-        seenTokens.add(tokenHash);seenSecrets.add(secretHash);
+        require_(!seenTokens.has(tokenHash),'DUPLICATE_BOT_CREDENTIAL_BINDING');
+        seenTokens.add(tokenHash);
       }
       require_(a.inbox_path==='queue/inbox/'+a.agent_id+'/'&&str_(a.inbox_folder_id),'INVALID_INBOX');
       const f=folderChild_(inbox,a.agent_id);
@@ -187,7 +180,7 @@ function config_(p) {
 }
 function stopped_(c) {
   const value=prop_(c.p,'RELAY_STOP');
-  return (value!==''&&!['false','0'].includes(value.toLowerCase()))||c.control.getFilesByName('STOP').hasNext()||c.control.getFilesByName('PAUSE').hasNext();
+  return mode_(c.p)!=='active'||(value!==''&&!['false','0'].includes(value.toLowerCase()))||c.control.getFilesByName('STOP').hasNext()||c.control.getFilesByName('PAUSE').hasNext();
 }
 function targetAllowed_(c,t) {
   return t&&t.chat_id===c.chat&&positiveId_(t.reply_to_message_id)&&(t.topic_id===null||positiveId_(t.topic_id))&&
@@ -259,7 +252,10 @@ function makeOrder_(c,m,target,ref) {
     delivery:{required:true,target:{chat_id:m.chat_id,topic_id:m.topic_id,reply_to_message_id:m.message_id}}};
   return validate_(c,o,'order');
 }
-function intake_(c,agent,update) {
+function intake_(c,agent,update) { return withLock_(()=>intakeLocked_(c,agent,update)); }
+/** Called only while the single project script lock is held. */
+function intakeLocked_(c,agent,update) {
+  require_(c.mode==='active'&&!stopped_(c),'RELAY_STOPPED_OR_INACTIVE');
   const msg=update&&update.message;
   if(!msg||!msg.chat||idFrom_(msg.chat.id)!==c.chat||!msg.from||msg.from.is_bot||msg.sender_chat||idFrom_(msg.from.id)!==c.owner||
     msg.forward_origin||msg.forward_from||msg.forward_from_chat||msg.forward_sender_name||msg.forward_date||msg.is_automatic_forward||msg.via_bot)return 'ignored';
@@ -271,8 +267,6 @@ function intake_(c,agent,update) {
   if(!raw||containsSecret_(raw))return 'ignored';
   const route=route_(c,agent,raw);
   if(!route||!route.targets.length||!route.body||HIGH_RISK_PREFIX.test(route.body))return 'ignored';
-  if(c.mode==='shadow')return 'shadow';
-  return withLock_(()=>{
     require_(!stopped_(c),'RELAY_STOPPED');
     const origin=key_(['telegram',c.env,c.chat,msgId]);
     const manifestName='ingress-'+origin+'.json';
@@ -321,20 +315,167 @@ function intake_(c,agent,update) {
     }
     // Only after every intended target has exact bytes and committed ID readback.
     return 'ok';
+}
+// Public Web App endpoints deliberately cannot ingest, flush or send.
+function doPost() { fail_('POLLING_ONLY'); }
+function doGet() { fail_('POLLING_ONLY'); }
+
+function pollScope_(c,agent) {
+  return {environment:c.env,registry_version:c.version,routing_epoch:c.epoch,
+    agent_id:agent,bot_user_id:c.agents[agent].record.telegram.bot_user_id};
+}
+function pollScopeMatches_(expected,value) {
+  return value&&Object.keys(expected).every(k=>value[k]===expected[k]);
+}
+function offsetKey_(agent) { return 'POLL_OFFSET_'+agent.toUpperCase(); }
+function pollReceiptName_(scope,generation,id) {
+  return 'poll-ingress-'+key_([scope.environment,scope.routing_epoch,scope.bot_user_id,generation,String(id)])+'.json';
+}
+function parseProperty_(p,k,code) {
+  const s=prop_(p,k);
+  if(!s)return null;
+  let value;try{value=JSON.parse(s);}catch(e){fail_(code);}
+  require_(value&&typeof value==='object'&&!Array.isArray(value),code);return value;
+}
+function saveProperty_(p,k,value,code) {
+  const s=JSON.stringify(value);
+  p.setProperty(k,s);
+  require_(prop_(p,k)===s,code);
+}
+function pollOffset_(c,agent) {
+  const scope=pollScope_(c,agent), key=offsetKey_(agent);
+  const state=parseProperty_(c.p,key,'POLL_OFFSET_INVALID');
+  if(!state)return {offset:0,generation:key_(['initial',scope.environment,scope.routing_epoch,scope.bot_user_id])};
+  require_(pollScopeMatches_(scope,state)&&Number.isSafeInteger(state.next_offset)&&state.next_offset>1&&
+    str_(state.receipt_file_id)&&HEX.test(state.receipt_sha256)&&HEX.test(state.generation)&&str_(state.committed_at),'POLL_OFFSET_INVALID');
+  const t=Date.parse(state.committed_at);
+  require_(Number.isFinite(t)&&t<=Date.now(),'POLL_OFFSET_INVALID');
+  const id=state.next_offset-1;
+  const r=fileById_(state.receipt_file_id,c.control,pollReceiptName_(scope,state.generation,id));
+  require_(r.sha256===state.receipt_sha256&&pollScopeMatches_(scope,r.data)&&
+    r.data.record_type==='poll_ingress_receipt'&&r.data.schema_version==='1.0'&&r.data.generation===state.generation&&r.data.update_id===String(id)&&
+    ['ok','stale','ignored'].includes(r.data.disposition),'POLL_OFFSET_RECEIPT_MISMATCH');
+  // Telegram can randomize IDs after a week without updates. A stale high offset
+  // must never acknowledge a lower new sequence. Ordinary pending updates live 24h.
+  // A new sequence receives a generation derived from the previous verified receipt.
+  // Recovery before the first commit derives the same value; old random-ID collisions cannot alias.
+  return Date.now()-t>=OFFSET_MAX_AGE_MS?
+    {offset:0,generation:key_(['reset',state.generation,state.receipt_file_id,state.receipt_sha256])}:
+    {offset:state.next_offset,generation:state.generation};
+}
+function pollCommit_(c,agent,generation,id,disposition) {
+  const scope=pollScope_(c,agent);
+  require_(Number.isSafeInteger(id)&&id>0&&id<Number.MAX_SAFE_INTEGER&&
+    ['ok','stale','ignored'].includes(disposition),'POLL_INVALID_DISPOSITION');
+  // Even an intentionally ignored update has a minimal durable disposition.
+  // Never persist unauthorized message text, sender/chat details, or tokens.
+  const receipt=immutableWrite_(c.control,pollReceiptName_(scope,generation,id),
+    Object.assign({record_type:'poll_ingress_receipt',schema_version:'1.0'},scope,
+      {generation,update_id:String(id),disposition}));
+  require_(!stopped_(c),'RELAY_STOPPED');
+  saveProperty_(c.p,offsetKey_(agent),Object.assign({},scope,{
+    generation,next_offset:id+1,receipt_file_id:receipt.id,receipt_sha256:receipt.sha256,committed_at:iso_()
+  }),'POLL_OFFSET_READBACK');
+}
+function pollHoldKey_(agent) {return 'POLL_HOLD_'+agent.toUpperCase();}
+function pollHoldActive_(c,agent) {
+  const h=parseProperty_(c.p,pollHoldKey_(agent),'POLL_HOLD_INVALID');
+  if(!h)return false;
+  require_(pollScopeMatches_(pollScope_(c,agent),h)&&['POLL_CONFLICT','WEBHOOK_ACTIVE_OR_UNVERIFIED'].includes(h.reason),'POLL_HOLD_INVALID');
+  return true;
+}
+function holdPoll_(c,agent,reason) {
+  saveProperty_(c.p,pollHoldKey_(agent),Object.assign(pollScope_(c,agent),{reason,held_at:iso_()}),'POLL_HOLD_READBACK');
+  fail_(reason);
+}
+function pollBackoffKey_(agent) {return 'POLL_BACKOFF_'+agent.toUpperCase();}
+function pollBackoffActive_(c,agent) {
+  const r=parseProperty_(c.p,pollBackoffKey_(agent),'POLL_BACKOFF_INVALID');
+  if(!r)return false;
+  require_(pollScopeMatches_(pollScope_(c,agent),r)&&Number.isFinite(Date.parse(r.until)),'POLL_BACKOFF_INVALID');
+  return Date.parse(r.until)>Date.now();
+}
+function pollApi_(c,agent,token,method,payload) {
+  require_(!stopped_(c),'RELAY_STOPPED');
+  let res,body;
+  try {
+    const options={muteHttpExceptions:true,followRedirects:false};
+    if(payload){options.method='post';options.contentType='application/json';options.payload=JSON.stringify(payload);}
+    res=UrlFetchApp.fetch('https://api.telegram.org/bot'+token+'/'+method,options);
+  } catch(err) {fail_('POLL_API_UNAVAILABLE');}
+  const code=res.getResponseCode();
+  try{body=JSON.parse(res.getContentText());}catch(err){body=null;}
+  if(code===429||(body&&body.ok===false&&body.error_code===429)){
+    const retry=body&&body.parameters&&body.parameters.retry_after;
+    const secs=Number.isSafeInteger(retry)&&retry>=0?Math.max(60,retry):60;
+    require_(Number.isFinite(Date.now()+secs*1000)&&Date.now()+secs*1000<=8640000000000000,'POLL_RETRY_AFTER_INVALID');
+    saveProperty_(c.p,pollBackoffKey_(agent),Object.assign(pollScope_(c,agent),{until:future_(secs)}),'POLL_BACKOFF_READBACK');
+    fail_('POLL_RATE_LIMITED');
+  }
+  if(code===409||(body&&body.ok===false&&body.error_code===409))holdPoll_(c,agent,'POLL_CONFLICT');
+  require_(code===200&&body&&body.ok===true&&own_(body,'result'),'POLL_API_REJECTED');
+  return body.result;
+}
+function pollBot_(c,agent,stats) {
+  if(pollHoldActive_(c,agent)){stats.status='held';stats.error_code='POLL_OWNER_REVIEW_REQUIRED';return;}
+  if(pollBackoffActive_(c,agent)){stats.status='backoff';return;}
+  const token=requiredProp_(c.p,'BOT_TOKEN_'+agent.toUpperCase()),expected=c.agents[agent].record.telegram;
+  const me=pollApi_(c,agent,token,'getMe');
+  require_(me&&me.is_bot===true&&idFrom_(me.id)===expected.bot_user_id&&me.username===expected.bot_username,'BOT_IDENTITY_MISMATCH');
+  const webhook=pollApi_(c,agent,token,'getWebhookInfo');
+  if(!webhook||typeof webhook.url!=='string')fail_('WEBHOOK_STATUS_INVALID');
+  if(webhook.url!=='')holdPoll_(c,agent,'WEBHOOK_ACTIVE_OR_UNVERIFIED');
+  const cursor=pollOffset_(c,agent),offset=cursor.offset;
+  // This call acknowledges only updates covered by the previous verified receipt.
+  // Telegram may also return older update types from before allowed_updates changed.
+  const batch=pollApi_(c,agent,token,'getUpdates',{offset,limit:MAX_UPDATES,timeout:0,allowed_updates:['message']});
+  require_(Array.isArray(batch)&&batch.length<=MAX_UPDATES,'POLL_INVALID_BATCH');
+  let prev=offset-1;
+  for(const update of batch){
+    const id=update&&update.update_id;
+    require_(Number.isSafeInteger(id)&&id>0&&id<Number.MAX_SAFE_INTEGER&&id>prev,'POLL_INVALID_BATCH');
+    prev=id;
+  }
+  stats.received=batch.length;
+  for(const update of batch){
+    require_(!stopped_(c),'RELAY_STOPPED');
+    const disposition=intakeLocked_(c,agent,update);
+    pollCommit_(c,agent,cursor.generation,update.update_id,disposition);
+    stats.committed++;
+  }
+  stats.status='ok';
+}
+/** One scheduled poller, one ScriptLock, independent ordered offsets for each enabled Bot. */
+function pollUpdates() {
+  const p=PropertiesService.getScriptProperties();
+  if(mode_(p)!=='active')return {};
+  return withLock_(()=>{
+    const c=config_(p),summary={};
+    if(stopped_(c))return summary;
+    for(const agent of AGENTS){
+      if(stopped_(c))break;
+      if(!activeAgent_(c,agent))continue;
+      const stats={status:'pending',received:0,committed:0};
+      summary[agent]=stats;
+      try{pollBot_(c,agent,stats);}
+      catch(err){
+        stats.status='held';
+        stats.error_code=err&&typeof err.message==='string'&&/^[A-Z][A-Z0-9_]{1,79}$/.test(err.message)?err.message:'POLL_OPERATION_FAILED';
+        console.warn('Poll held:',agent,stats.error_code);
+      }
+    }
+    return summary;
   });
 }
-function doPost(e) {
-  const p=PropertiesService.getScriptProperties(), mode=mode_(p);
-  const q=e&&e.parameter||{}, agent=String(q.bot||'').toLowerCase();
-  if(!auth_(p,agent,q.secret))return text_('unauthorized');
-  // Never acknowledge a production update while inactive; shadow is isolated only.
-  require_(mode==='active','RELAY_NOT_ACTIVE');
-  // Transient exceptions intentionally escape. Actual deployed HTTP status must be
-  // verified before activation; ContentService does not expose a status setter.
-  let update;
-  try { update=JSON.parse(e&&e.postData&&e.postData.contents||'{}'); }
-  catch(err) { return text_('ignored'); }
-  return text_(intake_(config_(p),agent,update));
+/** Install exactly one time-driven trigger on this function only after owner cutover approval. */
+function pollRelay() {
+  const inbound=pollUpdates();
+  // Current-tick identity/webhook/offset uncertainty must not authorize outbound.
+  const eligible=AGENTS.filter(agent=>inbound[agent]&&inbound[agent].status==='ok');
+  const outbound_attempted=pollResults(eligible);
+  const summary={inbound,outbound_attempted};
+  console.log('Poll relay summary:',JSON.stringify(summary));
+  return summary;
 }
 /** Only manually owner-pinned receipts are accepted. Shared Drive author/JSON actor is not proof. */
 function identity_(c,r) {
@@ -438,6 +579,7 @@ function post_(c,agent,target,text,token,attemptNo) {
 function deliver_(c,b) {
   const agent=b.r.assignee_agent_id,t=b.o.delivery.target,bot=c.agents[agent].record.telegram;
   require_(targetAllowed_(c,t),'DELIVERY_TARGET_MISMATCH');
+  if(pollHoldActive_(c,agent)||pollBackoffActive_(c,agent))return 0;
   const text='['+b.r.status+'] '+b.r.task_id;
   require_(!containsSecret_(b.result.text),'SECRET_IN_RESULT');
   const id=key_([b.r.task_id,String(b.r.task_version),b.result.id,t.chat_id,t.topic_id||'',t.reply_to_message_id]);
@@ -473,6 +615,7 @@ function deliver_(c,b) {
     validate_(c,intent,'delivery_intent');
     const stored=immutableWrite_(c.results,intentName,intent);
     bindCommit_(c,intentKey,stored);
+    require_(!stopped_(c),'RELAY_STOPPED');
     const actual=post_(c,agent,t,text,token,n);
     const outcome=makeOutcome_(c,b,n,id,stored,actual);
     bindCommit_(c,outKey,immutableWrite_(c.results,outName,outcome));
@@ -488,6 +631,7 @@ function makeOutcome_(c,b,n,id,i,actual) {
   return validate_(c,o,'delivery_outcome');
 }
 function pollResults(agentFilter) {
+  if(Array.isArray(agentFilter)&&!agentFilter.length)return 0;
   const p=PropertiesService.getScriptProperties();
   if(mode_(p)!=='active')return 0;
   const c=config_(p);
@@ -499,7 +643,7 @@ function pollResults(agentFilter) {
       const f=files.next();if(!pattern.test(f.getName()))continue;
       try {
         const r=fileRead_(f,c.results,f.getName());
-        if(agentFilter&&r.data.assignee_agent_id!==agentFilter)continue;
+        if(agentFilter&&(Array.isArray(agentFilter)?!agentFilter.includes(r.data.assignee_agent_id):r.data.assignee_agent_id!==agentFilter))continue;
         const b=verifyResult_(c,r);
         if(!b.notRequired)attempted+=deliver_(c,b);
       }catch(err){
@@ -512,16 +656,7 @@ function pollResults(agentFilter) {
     return attempted;
   });
 }
-function doGet(e) {
-  const p=PropertiesService.getScriptProperties(),q=e&&e.parameter||{},mode=mode_(p);
-  if(mode==='disabled')return text_('disabled');
-  const agent=String(q.bot||'').toLowerCase();
-  if(!auth_(p,agent,q.secret))return text_('unauthorized');
-  if(mode==='shadow')return text_('shadow');
-  if(q.action==='flush')return text_(JSON.stringify({status:'ok',attempted:pollResults(agent)}));
-  return text_('AgentCouncil relay');
-}
-/** Manual verification only, not invoked by webhook or scheduled delivery. */
+/** Manual read-only verification helper; separate from the scheduled polling entry. */
 function verifyBotIdentity(agent) {
   const c=config_(PropertiesService.getScriptProperties());
   require_(AGENTS.includes(agent)&&c.agents[agent],'INVALID_AGENT');
@@ -532,21 +667,4 @@ function verifyBotIdentity(agent) {
   const hasBinding=str_(expected.bot_user_id)||str_(expected.bot_username);
   const match=hasBinding?observedId===expected.bot_user_id&&observedUsername===expected.bot_username:null;
   return {agent_id:agent,observed_bot_user_id:observedId,observed_bot_username:observedUsername,match,verified:match===true};
-}
-/** Explicit manual migration only. Never called from doPost, doGet, or pollResults. */
-function setupWebhooks(agent) {
-  const c=config_(PropertiesService.getScriptProperties());
-  require_(c.mode==='active'&&!stopped_(c)&&activeAgent_(c,agent),'NOT_ACTIVE');
-  const url=requiredProp_(c.p,'WEB_APP_URL');
-  require_(/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url),'INVALID_WEB_APP_URL');
-  const secret=requiredProp_(c.p,'WEBHOOK_SECRET_'+agent.toUpperCase()),token=requiredProp_(c.p,'BOT_TOKEN_'+agent.toUpperCase());
-  const observed=inspectToken_(token),expected=c.agents[agent].record.telegram;
-  require_(observed.id===expected.bot_user_id&&observed.username===expected.bot_username,'BOT_IDENTITY_MISMATCH');
-  let response,body;
-  try{
-    response=UrlFetchApp.fetch('https://api.telegram.org/bot'+token+'/setWebhook',{method:'post',contentType:'application/json',payload:JSON.stringify({url:url+'?bot='+encodeURIComponent(agent)+'&secret='+encodeURIComponent(secret),allowed_updates:['message'],drop_pending_updates:false}),muteHttpExceptions:true});
-    body=JSON.parse(response.getContentText());
-  }catch(e){fail_('WEBHOOK_SETUP_UNKNOWN');}
-  require_(response.getResponseCode()===200&&body.ok===true&&body.result===true,'WEBHOOK_SETUP_FAILED');
-  return {agent_id:agent,configured:true};
 }
